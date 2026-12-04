@@ -27,7 +27,14 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Compilar APK
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon 2>&1 | tee build.log
+
+      - name: Mostrar errores
+        if: failure()
+        run: |
+          grep -E "^e: |error:|What went wrong|Execution failed|> " build.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
 
       - name: Renombrar APK
         run: cp app/build/outputs/apk/release/app-release.apk Sonora.apk

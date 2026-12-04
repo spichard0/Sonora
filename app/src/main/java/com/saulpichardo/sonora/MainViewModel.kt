@@ -5,9 +5,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.app.DownloadManager
+import android.content.pm.PackageManager
+import android.os.Environment
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
@@ -19,7 +23,19 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.saulpichardo.sonora.data.Backup
 import com.saulpichardo.sonora.data.FAV_ID
+import com.saulpichardo.sonora.data.HttpError
+import com.saulpichardo.sonora.data.Jamendo
+import com.saulpichardo.sonora.data.JamendoTrack
+import com.saulpichardo.sonora.data.LyricLine
+import com.saulpichardo.sonora.data.M3u
+import com.saulpichardo.sonora.data.Spotify
+import com.saulpichardo.sonora.data.Stats
+import com.saulpichardo.sonora.data.TagOverride
+import com.saulpichardo.sonora.data.displayName
+import com.saulpichardo.sonora.data.matchTrack
+import com.saulpichardo.sonora.data.parseLrc
 import com.saulpichardo.sonora.data.LibraryRepository
 import com.saulpichardo.sonora.data.LibraryState
 import com.saulpichardo.sonora.data.Playlist
@@ -36,15 +52,23 @@ import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
 sealed interface Screen {
-    data object Albums : Screen
-    data object Songs : Screen
-    data object Playlists : Screen
+    data object Home : Screen
     data object Search : Screen
-    data object Artists : Screen
+    data object Library : Screen
+    data object Wrapped : Screen
+    data object Settings : Screen
+    data object Equalizer : Screen
+    data class Smart(val kind: String) : Screen
     data class ArtistDetail(val key: String) : Screen
     data class AlbumDetail(val key: String) : Screen
     data class PlaylistDetail(val id: String) : Screen
 }
+
+enum class LibSection(val label: String) { Playlists("Playlists"), Albums("Álbumes"), Songs("Canciones"), Artists("Artistas") }
+
+data class SpotifyResult(val name: String, val total: Int, val matched: Int, val missing: List<String>, val playlistId: String?)
+
+enum class DlState { Downloading, Done, Failed }
 
 data class PlayerState(
     val currentId: String? = null,
@@ -71,7 +95,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val darkPref = MutableStateFlow(if (prefs.contains("dark")) prefs.getBoolean("dark", true) else null)
 
     // Navegación
-    val stack = mutableStateListOf<Screen>(Screen.Albums)
+    val stack = mutableStateListOf<Screen>(Screen.Home)
+    var libSection by mutableStateOf(LibSection.Playlists)
+    var albumSort by mutableStateOf(prefs.getString("albumSort", "A-Z") ?: "A-Z")
+    var songSort by mutableStateOf(prefs.getString("songSort", "A-Z") ?: "A-Z")
+    var searchJamendo by mutableStateOf(false)
+
+    // Extras
+    val stats = Stats.data
+    var sleepLabel by mutableStateOf<String?>(null)
+    var speed by mutableStateOf(prefs.getFloat("speed", 1f))
+    var spotifyId by mutableStateOf(prefs.getString("spId", "") ?: "")
+    var spotifySecret by mutableStateOf(prefs.getString("spSecret", "") ?: "")
+    var jamendoId by mutableStateOf(prefs.getString("jmId", "") ?: "")
+    var spotifyBusy by mutableStateOf(false)
+    var spotifyResult by mutableStateOf<SpotifyResult?>(null)
+    var jamendoBusy by mutableStateOf(false)
+    var jamendoError by mutableStateOf<String?>(null)
+    var jamendoResults by mutableStateOf<List<JamendoTrack>>(emptyList())
+    val downloads = mutableStateMapOf<String, DlState>()
+    var iconChoice by mutableStateOf(prefs.getString("icon", "LauncherDefault") ?: "LauncherDefault")
+    private var rawTracks: List<Track> = emptyList()
+    private var overrides: Map<String, TagOverride> = emptyMap()
+    private var lastScan = 0L
     var nowPlaying by mutableStateOf(false)
     var query by mutableStateOf("")
 
@@ -95,17 +141,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        Engine.init(app)
+        Stats.init(app)
         viewModelScope.launch {
             val snap = withContext(Dispatchers.IO) { repo.load() }
+            overrides = withContext(Dispatchers.IO) { repo.loadOverrides() }
             var pls = withContext(Dispatchers.IO) { repo.loadPlaylists() }
             if (pls.none { it.id == FAV_ID }) {
                 pls = listOf(Playlist(FAV_ID, "Tus me gusta", emptyList(), System.currentTimeMillis())) + pls
             }
             playlists.value = pls
             folders.value = snap.folders
-            library.value = LibraryState(snap.tracks, loaded = true)
+            setTracks(snap.tracks)
             maybeRestore()
-            if (snap.folders.isNotEmpty()) rescan(silent = true)
+            rescan(silent = true)
         }
 
         val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
@@ -191,32 +240,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         scan.value = null
         val fs = folders.value - folder
         folders.value = fs
-        val tracks = library.value.tracks.filter { it.root != folder }
-        library.value = LibraryState(tracks, loaded = true)
+        val tracks = rawTracks.filter { it.root != folder }
+        setTracks(tracks)
         viewModelScope.launch(Dispatchers.IO) { repo.save(fs, tracks) }
         pruneQueue()
         toast("Carpeta quitada")
     }
 
+    private fun setTracks(raw: List<Track>) {
+        rawTracks = raw
+        library.value = LibraryState(repo.applyOverrides(raw, overrides), loaded = true)
+    }
+
+    /** Al volver a la app, busca música nueva (como máximo cada 2 minutos). */
+    fun onResume() {
+        if (library.value.loaded && System.currentTimeMillis() - lastScan > 120_000 && scanJob?.isActive != true) {
+            rescan(silent = true)
+        }
+    }
+
     fun rescan(silent: Boolean = false) {
         scanJob?.cancel()
         val fs = folders.value
-        if (fs.isEmpty()) return
+        lastScan = System.currentTimeMillis()
         scanJob = viewModelScope.launch {
-            scan.value = ScanState(0, 0, "")
-            val before = library.value.tracks
+            if (!silent || fs.isNotEmpty()) scan.value = ScanState(0, 0, "")
+            val before = rawTracks
             try {
                 val result = withContext(Dispatchers.IO) {
                     val r = repo.scan(fs, before, { !isActive }) { d, t, n -> scan.value = ScanState(d, t, n) }
                     repo.save(fs, r)
                     r
                 }
-                library.value = LibraryState(result, loaded = true)
+                setTracks(result)
                 scan.value = null
                 pruneQueue()
                 val added = result.size - before.size
                 when {
-                    !silent -> toast("${result.size} canciones en tu biblioteca")
+                    !silent && fs.isNotEmpty() -> toast("${result.size} canciones en tu biblioteca")
                     added > 0 -> toast("$added canciones nuevas")
                 }
             } catch (e: CancellationException) {
@@ -259,7 +320,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return id
     }
 
-    fun addToPlaylist(playlistId: String, ids: List<String>) {
+    fun addToPlaylist(playlistId: String, ids: List<String>, quiet: Boolean = false) {
         var added = 0
         var name = ""
         playlists.value = playlists.value.map { p ->
@@ -272,7 +333,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         savePlaylists()
-        toast(if (added > 0) "Añadido a $name" else "Ya estaba en $name")
+        if (!quiet) toast(if (added > 0) "Añadido a $name" else "Ya estaba en $name")
     }
 
     fun removeFromPlaylist(playlistId: String, trackId: String) {
@@ -464,6 +525,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         if (restored || !library.value.loaded) return
         restored = true
+        c.setPlaybackSpeed(speed)
         if (c.mediaItemCount > 0) {
             syncPlayer(saveQueue = false)
             return
@@ -479,5 +541,337 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val idx = items.indexOfFirst { it.id == curId }.coerceAtLeast(0)
         c.setMediaItems(items.map { it.toMediaItem() }, idx, prefs.getLong("pos", 0L))
         c.prepare()
+    }
+
+    // ---------- Temporizador y velocidad ----------
+
+    /** minutes: 0 = apagar, -1 = al terminar la canción. */
+    fun setSleep(minutes: Int) {
+        when {
+            minutes == 0 -> {
+                Engine.sleepAt.value = null
+                Engine.sleepEndOfTrack.value = false
+                toast("Temporizador apagado")
+            }
+            minutes < 0 -> {
+                Engine.sleepAt.value = null
+                Engine.sleepEndOfTrack.value = true
+                toast("Se detendrá al terminar esta canción")
+            }
+            else -> {
+                Engine.sleepEndOfTrack.value = false
+                Engine.sleepAt.value = System.currentTimeMillis() + minutes * 60_000L
+                toast("Se detendrá en $minutes min")
+            }
+        }
+    }
+
+    fun applySpeed(v: Float) {
+        speed = v
+        prefs.edit().putFloat("speed", v).apply()
+        controller?.setPlaybackSpeed(v)
+    }
+
+    fun setAlbumSortMode(v: String) {
+        albumSort = v
+        prefs.edit().putString("albumSort", v).apply()
+    }
+
+    fun setSongSortMode(v: String) {
+        songSort = v
+        prefs.edit().putString("songSort", v).apply()
+    }
+
+    // ---------- Editar información ----------
+
+    fun editTags(id: String, title: String, artist: String, album: String, coverUri: Uri?) {
+        val raw = rawTracks.firstOrNull { it.id == id } ?: return
+        viewModelScope.launch {
+            val newCover = if (coverUri != null) withContext(Dispatchers.IO) { repo.importCover(coverUri) } else null
+            val o = TagOverride(
+                title = title.trim().takeIf { it.isNotEmpty() && it != raw.title },
+                artist = artist.trim().takeIf { it.isNotEmpty() && it != raw.artist },
+                album = album.trim().takeIf { it.isNotEmpty() && it != raw.album },
+                cover = newCover ?: overrides[id]?.cover,
+            )
+            overrides = if (o == TagOverride()) overrides - id else overrides + (id to o)
+            val snapshot = overrides
+            withContext(Dispatchers.IO) { repo.saveOverrides(snapshot) }
+            setTracks(rawTracks)
+            toast("Información actualizada")
+        }
+    }
+
+    fun resetTags(id: String) {
+        overrides = overrides - id
+        val snapshot = overrides
+        viewModelScope.launch(Dispatchers.IO) { repo.saveOverrides(snapshot) }
+        setTracks(rawTracks)
+        toast("Se restauró la información original")
+    }
+
+    fun hasOverride(id: String) = overrides.containsKey(id)
+
+    // ---------- Ordenar playlist ----------
+
+    fun movePlaylistItem(playlistId: String, from: Int, to: Int) {
+        playlists.value = playlists.value.map { p ->
+            if (p.id != playlistId || from !in p.trackIds.indices || to !in p.trackIds.indices) p
+            else {
+                val l = p.trackIds.toMutableList()
+                val item = l.removeAt(from)
+                l.add(to, item)
+                p.copy(trackIds = l, updated = System.currentTimeMillis())
+            }
+        }
+        savePlaylists()
+    }
+
+    // ---------- Archivos: .m3u y copia de seguridad ----------
+
+    private suspend fun writeText(uri: Uri, text: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            ctx.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray()) } != null
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private suspend fun readText(uri: Uri): String? = withContext(Dispatchers.IO) {
+        try {
+            ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun exportM3u(playlistId: String, uri: Uri) {
+        val pl = playlists.value.firstOrNull { it.id == playlistId } ?: return
+        val text = M3u.export(pl.trackIds.mapNotNull { library.value.byId[it] })
+        viewModelScope.launch { toast(if (writeText(uri, text)) "Playlist exportada" else "No se pudo exportar") }
+    }
+
+    fun importM3u(uri: Uri) {
+        viewModelScope.launch {
+            val text = readText(uri) ?: return@launch toast("No se pudo leer el archivo")
+            val (found, missing) = M3u.import(text, library.value)
+            if (found.isEmpty()) {
+                toast("No encontré esas canciones en tu biblioteca")
+                return@launch
+            }
+            val name = displayName(ctx, uri)?.substringBeforeLast('.') ?: "Playlist importada"
+            val id = createPlaylist(name)
+            addToPlaylist(id, found.map { it.id }, quiet = true)
+            toast("${found.size} canciones importadas" + if (missing.isNotEmpty()) " · ${missing.size} no encontradas" else "")
+        }
+    }
+
+    fun exportBackup(uri: Uri) {
+        val text = Backup.export(library.value, playlists.value, Stats.data.value, overrides)
+        viewModelScope.launch { toast(if (writeText(uri, text)) "Copia de seguridad guardada" else "No se pudo guardar la copia") }
+    }
+
+    fun importBackup(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val text = readText(uri) ?: throw IllegalStateException()
+                val r = Backup.import(text, library.value)
+                val merged = playlists.value.associateBy { it.id }.toMutableMap()
+                r.playlists.forEach { merged[it.id] = it }
+                playlists.value = merged.values.toList()
+                savePlaylists()
+                r.stats?.let { Stats.replace(it) }
+                if (r.overrides.isNotEmpty()) {
+                    overrides = overrides + r.overrides
+                    val snapshot = overrides
+                    withContext(Dispatchers.IO) { repo.saveOverrides(snapshot) }
+                    setTracks(rawTracks)
+                }
+                toast("Copia restaurada: ${r.playlists.size} playlists")
+            } catch (e: Exception) {
+                toast("Ese archivo no es una copia de Sonora")
+            }
+        }
+    }
+
+    // ---------- Spotify ----------
+
+    fun saveSpotifyKeys(id: String, secret: String) {
+        spotifyId = id.trim()
+        spotifySecret = secret.trim()
+        prefs.edit().putString("spId", spotifyId).putString("spSecret", spotifySecret).apply()
+    }
+
+    fun importSpotify(link: String) {
+        val pid = Spotify.playlistId(link)
+        if (pid == null) {
+            toast("No encontré una playlist en ese enlace")
+            return
+        }
+        val id = spotifyId
+        val secret = spotifySecret
+        if (id.isBlank() || secret.isBlank()) {
+            toast("Primero agrega tus claves de Spotify en Ajustes")
+            return
+        }
+        spotifyBusy = true
+        viewModelScope.launch {
+            try {
+                val imp = withContext(Dispatchers.IO) { Spotify.fetchPlaylist(id, secret, pid) }
+                val lib = library.value
+                val found = ArrayList<Track>()
+                val missing = ArrayList<String>()
+                imp.tracks.forEach { (name, artists) ->
+                    val m = matchTrack(lib, name, artists)
+                    if (m != null) found.add(m) else missing.add(artists.joinToString(", ") + " — " + name)
+                }
+                val unique = found.distinctBy { it.id }
+                val newId = if (unique.isNotEmpty()) {
+                    val plId = createPlaylist(imp.name)
+                    addToPlaylist(plId, unique.map { it.id }, quiet = true)
+                    plId
+                } else {
+                    null
+                }
+                spotifyResult = SpotifyResult(imp.name, imp.tracks.size, unique.size, missing, newId)
+            } catch (e: HttpError) {
+                toast(
+                    when (e.code) {
+                        400, 401 -> "Tus claves de Spotify no son válidas"
+                        403, 404 -> "Spotify no permite leer esa playlist. Las playlists creadas por Spotify están bloqueadas para apps nuevas: prueba con una hecha por un usuario."
+                        else -> "Error de Spotify (${e.code})"
+                    }
+                )
+            } catch (e: Exception) {
+                toast("No se pudo conectar con Spotify")
+            } finally {
+                spotifyBusy = false
+            }
+        }
+    }
+
+    // ---------- Jamendo ----------
+
+    fun saveJamendoId(id: String) {
+        jamendoId = id.trim()
+        prefs.edit().putString("jmId", jamendoId).apply()
+    }
+
+    fun jamendoSearch(query: String) {
+        val id = jamendoId
+        if (id.isBlank()) {
+            jamendoError = "Agrega tu Client ID de Jamendo en Ajustes → Integraciones para descargar música gratis."
+            return
+        }
+        jamendoBusy = true
+        jamendoError = null
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) { Jamendo.search(id, query) }
+                jamendoResults = res
+                if (res.isEmpty()) jamendoError = "Sin resultados"
+            } catch (e: HttpError) {
+                jamendoError = "Tu Client ID de Jamendo no es válido"
+            } catch (e: Exception) {
+                jamendoError = "No hay conexión a internet"
+            } finally {
+                jamendoBusy = false
+            }
+        }
+    }
+
+    fun downloadJamendo(t: JamendoTrack) {
+        if (downloads[t.id] == DlState.Downloading) return
+        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val safe = "${t.artist} - ${t.name}".replace(Regex("[\\\\/:*?\"<>|]"), "_").take(100)
+        val dlId = try {
+            val req = DownloadManager.Request(Uri.parse(t.download))
+                .setTitle(t.name)
+                .setDescription(t.artist)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_MUSIC, "Jamendo/$safe.mp3")
+            dm.enqueue(req)
+        } catch (e: Exception) {
+            toast("No se pudo iniciar la descarga")
+            return
+        }
+        downloads[t.id] = DlState.Downloading
+        viewModelScope.launch {
+            if (t.image.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    try {
+                        val bytes = java.net.URL(t.image).openStream().use { it.readBytes() }
+                        java.io.File(repo.downloadsDir(), "$safe.jpg").writeBytes(bytes)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            var finished = false
+            var tries = 0
+            while (!finished && tries++ < 800) {
+                delay(1500)
+                val status = withContext(Dispatchers.IO) {
+                    try {
+                        dm.query(DownloadManager.Query().setFilterById(dlId))?.use { c ->
+                            if (c.moveToFirst()) c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else -1
+                        } ?: -1
+                    } catch (e: Exception) {
+                        -1
+                    }
+                }
+                when (status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        finished = true
+                        downloads[t.id] = DlState.Done
+                        toast("“${t.name}” ya está en tu biblioteca")
+                        rescan(silent = true)
+                    }
+                    DownloadManager.STATUS_FAILED, -1 -> {
+                        finished = true
+                        downloads[t.id] = DlState.Failed
+                        toast("Falló la descarga de “${t.name}”")
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Ícono de la app ----------
+
+    fun setIcon(name: String) {
+        val all = listOf("LauncherDefault", "LauncherPurple", "LauncherOrange", "LauncherLight")
+        if (name !in all) return
+        val pm = ctx.packageManager
+        val pkg = ctx.packageName
+        try {
+            pm.setComponentEnabledSetting(
+                ComponentName(pkg, "com.saulpichardo.sonora.$name"),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+            all.filter { it != name }.forEach { n ->
+                pm.setComponentEnabledSetting(
+                    ComponentName(pkg, "com.saulpichardo.sonora.$n"),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
+            iconChoice = name
+            prefs.edit().putString("icon", name).apply()
+            toast("Ícono cambiado. Puede tardar unos segundos en verse.")
+        } catch (e: Exception) {
+            toast("No se pudo cambiar el ícono")
+        }
+    }
+
+    // ---------- Letras ----------
+
+    suspend fun loadLyrics(t: Track): List<LyricLine>? = withContext(Dispatchers.IO) {
+        val u = t.lyrics ?: return@withContext null
+        try {
+            ctx.contentResolver.openInputStream(Uri.parse(u))?.use { parseLrc(it.readBytes().decodeToString()) }
+        } catch (e: Exception) {
+            null
+        }
     }
 }

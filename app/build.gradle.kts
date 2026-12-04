@@ -75,4 +75,5 @@ dependencies {
     implementation("com.google.guava:guava:33.3.1-android")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("androidx.palette:palette-ktx:1.0.0")
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -75,6 +79,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -114,7 +120,16 @@ class UiHost {
     var addToPlaylist by mutableStateOf<List<String>?>(null)
     var nameDialog by mutableStateOf<NameDialogSpec?>(null)
     var confirm by mutableStateOf<ConfirmSpec?>(null)
-    var showLibrary by mutableStateOf(false)
+    var spotifyDialog by mutableStateOf(false)
+    var editTrack by mutableStateOf<Track?>(null)
+    var pickedCover by mutableStateOf<Uri?>(null)
+
+    // Acciones que abren selectores de archivos (se asignan en SonoraApp)
+    var onImportM3u: () -> Unit = {}
+    var onExportM3u: (String, String) -> Unit = { _, _ -> }
+    var onBackup: () -> Unit = {}
+    var onRestore: () -> Unit = {}
+    var onPickCover: () -> Unit = {}
 }
 
 fun songMenu(vm: MainViewModel, ui: UiHost, t: Track, playlistId: String? = null) {
@@ -126,6 +141,10 @@ fun songMenu(vm: MainViewModel, ui: UiHost, t: Track, playlistId: String? = null
         ) { vm.toggleFav(t.id) },
         SheetOption(Icons.Rounded.PlaylistAdd, "Añadir a playlist") { ui.addToPlaylist = listOf(t.id) },
         SheetOption(Icons.Rounded.QueueMusic, "Reproducir a continuación") { vm.playNext(listOf(t)) },
+        SheetOption(Icons.Rounded.Edit, "Editar información") {
+            ui.pickedCover = null
+            ui.editTrack = t
+        },
         SheetOption(Icons.Rounded.Album, "Ir al álbum") {
             vm.nowPlaying = false
             vm.navigate(Screen.AlbumDetail(t.albumKey))
@@ -145,7 +164,7 @@ fun songMenu(vm: MainViewModel, ui: UiHost, t: Track, playlistId: String? = null
     ui.sheet = SheetSpec(t.title, t.artist, t.cover, t.album, options = options)
 }
 
-private fun folderLabel(folder: String): String = try {
+fun folderLabel(folder: String): String = try {
     val id = DocumentsContract.getTreeDocumentId(Uri.parse(folder))
     val path = id.substringAfter(':', "")
     val place = if (id.startsWith("primary")) "Memoria interna" else "Tarjeta SD"
@@ -167,10 +186,40 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
     val ui = remember { UiHost() }
     val context = LocalContext.current
 
+    // ---------- Selectores de archivos ----------
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) vm.addFolder(uri)
     }
     val onPickFolder: () -> Unit = { pickFolder.launch(null) }
+
+    var exportPlaylistId by remember { mutableStateOf<String?>(null) }
+    val exportM3u = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
+        val id = exportPlaylistId
+        if (uri != null && id != null) vm.exportM3u(id, uri)
+    }
+    val importM3u = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importM3u(uri)
+    }
+    val backup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) vm.exportBackup(uri)
+    }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importBackup(uri)
+    }
+    val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) ui.pickedCover = uri
+    }
+    ui.onImportM3u = { importM3u.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "*/*")) }
+    ui.onExportM3u = { id, name ->
+        exportPlaylistId = id
+        exportM3u.launch("$name.m3u")
+    }
+    ui.onBackup = {
+        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        backup.launch("Sonora-copia-$date.json")
+    }
+    ui.onRestore = { restore.launch(arrayOf("application/json", "*/*")) }
+    ui.onPickCover = { pickCover.launch("image/*") }
 
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
@@ -205,15 +254,15 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
                             onOpen = { vm.nowPlaying = true },
                             onToggle = { vm.togglePlay() },
                             onFav = { vm.toggleFav(current.id) },
+                            onNext = { vm.next() },
+                            onPrev = { vm.previous() },
                         )
                     }
                     NavigationBar(containerColor = MaterialTheme.colorScheme.background, tonalElevation = 0.dp) {
                         val tabs: List<Triple<Screen, ImageVector, String>> = listOf(
-                            Triple(Screen.Albums, Icons.Rounded.Album, "Álbumes"),
-                            Triple(Screen.Songs, Icons.Rounded.MusicNote, "Canciones"),
-                            Triple(Screen.Artists, Icons.Rounded.Person, "Artistas"),
-                            Triple(Screen.Playlists, Icons.Rounded.QueueMusic, "Playlists"),
+                            Triple(Screen.Home, Icons.Rounded.Home, "Inicio"),
                             Triple(Screen.Search, Icons.Rounded.Search, "Buscar"),
+                            Triple(Screen.Library, Icons.Rounded.LibraryMusic, "Tu biblioteca"),
                         )
                         tabs.forEach { (tab, icon, label) ->
                             NavigationBarItem(
@@ -239,19 +288,25 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
         ) { inner ->
             Column(Modifier.fillMaxSize().padding(inner)) {
                 if (vm.stack.size == 1) {
-                    TopBar(dark = dark, onToggleTheme = { vm.toggleTheme(dark) }, onLibrary = { ui.showLibrary = true })
+                    TopBar(
+                        dark = dark,
+                        onToggleTheme = { vm.toggleTheme(dark) },
+                        onSettings = { vm.navigate(Screen.Settings) },
+                    )
                 }
                 scan?.let { ScanBanner(it) }
                 Box(Modifier.weight(1f)) {
                     when (screen) {
-                        Screen.Albums -> AlbumsScreen(vm, lib, onPickFolder)
-                        Screen.Songs -> SongsScreen(vm, lib, ps, ui, onPickFolder)
-                        Screen.Playlists -> PlaylistsScreen(vm, lib, playlists, ui)
+                        Screen.Home -> HomeScreen(vm, lib, playlists, ps, onPickFolder)
                         Screen.Search -> SearchScreen(vm, lib, ps, ui)
-                        Screen.Artists -> ArtistsScreen(vm, lib, onPickFolder)
-                        is Screen.ArtistDetail -> ArtistDetailScreen(vm, lib, screen.key, ps, ui)
+                        Screen.Library -> LibraryScreen(vm, lib, playlists, ps, ui, onPickFolder)
+                        Screen.Wrapped -> WrappedScreen(vm, lib)
+                        Screen.Settings -> SettingsScreen(vm, ui, dark, folders, onPickFolder)
+                        Screen.Equalizer -> EqualizerScreen(vm)
+                        is Screen.Smart -> SmartScreen(vm, lib, screen.kind, ps, ui)
                         is Screen.AlbumDetail -> AlbumDetailScreen(vm, lib, screen.key, ps, ui)
                         is Screen.PlaylistDetail -> PlaylistDetailScreen(vm, lib, screen.id, playlists, ps, ui)
+                        is Screen.ArtistDetail -> ArtistDetailScreen(vm, lib, screen.key, ps, ui)
                     }
                 }
             }
@@ -315,28 +370,53 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
         )
     }
 
-    if (ui.showLibrary) {
-        LibrarySheet(
+    ui.editTrack?.let { t -> EditTagsDialog(vm, ui, t) }
+
+    if (ui.spotifyDialog) {
+        SpotifyImportDialog(
             vm = vm,
-            folders = folders,
-            songCount = lib.tracks.size,
-            albumCount = lib.albums.size,
-            dark = dark,
-            onPickFolder = onPickFolder,
-            onRemoveFolder = { f ->
-                ui.confirm = ConfirmSpec(
-                    "¿Quitar esta carpeta?",
-                    "Sus canciones saldrán de la biblioteca. Tus archivos no se borran.",
-                    "Quitar",
-                ) { vm.removeFolder(f) }
+            onDismiss = { ui.spotifyDialog = false },
+            onOpenSettings = {
+                ui.spotifyDialog = false
+                vm.navigate(Screen.Settings)
             },
-            onDismiss = { ui.showLibrary = false },
+        )
+    }
+
+    vm.spotifyResult?.let { r ->
+        AlertDialog(
+            onDismissRequest = { vm.spotifyResult = null },
+            title = { Text(if (r.matched > 0) "Playlist importada" else "No encontré canciones") },
+            text = {
+                Column {
+                    Text("“${r.name}”: tienes ${r.matched} de ${r.total} canciones en tu teléfono.")
+                    if (r.missing.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("Te faltan:", fontWeight = FontWeight.SemiBold)
+                        Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                            r.missing.forEach { m ->
+                                Text("• $m", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (r.playlistId != null) {
+                    TextButton(onClick = {
+                        vm.spotifyResult = null
+                        vm.navigate(Screen.PlaylistDetail(r.playlistId))
+                    }) { Text("Abrir playlist") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { vm.spotifyResult = null }) { Text("Cerrar") } },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         )
     }
 }
 
 @Composable
-private fun TopBar(dark: Boolean, onToggleTheme: () -> Unit, onLibrary: () -> Unit) {
+private fun TopBar(dark: Boolean, onToggleTheme: () -> Unit, onSettings: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -352,7 +432,7 @@ private fun TopBar(dark: Boolean, onToggleTheme: () -> Unit, onLibrary: () -> Un
         IconButton(onClick = onToggleTheme) {
             Icon(if (dark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode, "Cambiar tema")
         }
-        IconButton(onClick = onLibrary) { Icon(Icons.Rounded.LibraryMusic, "Biblioteca y carpetas") }
+        IconButton(onClick = onSettings) { Icon(Icons.Rounded.Settings, "Ajustes") }
     }
 }
 
@@ -461,77 +541,107 @@ private fun NameDialog(spec: NameDialogSpec, onDismiss: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LibrarySheet(
-    vm: MainViewModel,
-    folders: List<String>,
-    songCount: Int,
-    albumCount: Int,
-    dark: Boolean,
-    onPickFolder: () -> Unit,
-    onRemoveFolder: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = state,
+private fun EditTagsDialog(vm: MainViewModel, ui: UiHost, t: Track) {
+    var title by remember(t.id) { mutableStateOf(t.title) }
+    var artist by remember(t.id) { mutableStateOf(t.artist) }
+    var album by remember(t.id) { mutableStateOf(t.album) }
+    val picked = ui.pickedCover
+    AlertDialog(
+        onDismissRequest = { ui.editTrack = null },
+        title = { Text("Editar información") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(64.dp).clip(RoundedCornerShape(8.dp))) {
+                        if (picked != null) {
+                            AsyncImage(model = picked, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        } else {
+                            CoverArt(t.cover, t.album, Modifier.fillMaxSize(), 8.dp, 22.sp)
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    TextButton(onClick = { ui.onPickCover() }) { Text("Cambiar carátula") }
+                }
+                OutlinedTextField(title, { title = it }, label = { Text("Título") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+                OutlinedTextField(artist, { artist = it }, label = { Text("Artista (separa con comas)") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                OutlinedTextField(album, { album = it }, label = { Text("Álbum") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                Text(
+                    "Los cambios se guardan en Sonora; el archivo original no se modifica.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                if (vm.hasOverride(t.id)) {
+                    TextButton(onClick = {
+                        ui.editTrack = null
+                        vm.resetTags(t.id)
+                    }) { Text("Restaurar información original") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                ui.editTrack = null
+                vm.editTags(t.id, title, artist, album, picked)
+                ui.pickedCover = null
+            }) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = { ui.editTrack = null }) { Text("Cancelar") } },
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Column(Modifier.padding(horizontal = 24.dp)) {
-                Text("Tu biblioteca", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                Text(
-                    "${songsLabel(songCount)} · $albumCount álbumes",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp,
-                )
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    "CARPETAS",
-                    fontSize = 11.sp,
-                    letterSpacing = 1.4.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (folders.isEmpty()) {
-                Text(
-                    "Todavía no has agregado ninguna carpeta.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
-                )
-            }
-            folders.forEach { f ->
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(16.dp))
-                    Text(folderLabel(f), modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    IconButton(onClick = { onRemoveFolder(f) }) {
-                        Icon(Icons.Rounded.Close, "Quitar carpeta", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    )
+}
+
+@Composable
+private fun SpotifyImportDialog(vm: MainViewModel, onDismiss: () -> Unit, onOpenSettings: () -> Unit) {
+    var link by remember { mutableStateOf("") }
+    val hasKeys = vm.spotifyId.isNotBlank() && vm.spotifySecret.isNotBlank()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Importar de Spotify") },
+        text = {
+            Column {
+                if (!hasKeys) {
+                    Text(
+                        "Para leer playlists de Spotify necesitas poner tus claves gratis de Spotify en Ajustes → Integraciones (una sola vez).",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        "Pega el enlace de una playlist. Sonora la arma con las canciones que ya tienes y te dice cuáles te faltan.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        link, { link = it },
+                        label = { Text("Enlace de la playlist") },
+                        placeholder = { Text("https://open.spotify.com/playlist/…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    )
+                    if (vm.spotifyBusy) {
+                        Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Leyendo la playlist…")
+                        }
                     }
                 }
             }
-            HorizontalDivider(Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            SheetRow(Icons.Rounded.CreateNewFolder, "Agregar carpeta de música") {
-                onDismiss()
-                onPickFolder()
+        },
+        confirmButton = {
+            if (!hasKeys) {
+                TextButton(onClick = onOpenSettings) { Text("Ir a Ajustes") }
+            } else {
+                TextButton(
+                    enabled = link.isNotBlank() && !vm.spotifyBusy,
+                    onClick = {
+                        vm.importSpotify(link)
+                        onDismiss()
+                    },
+                ) { Text("Importar") }
             }
-            if (folders.isNotEmpty()) {
-                SheetRow(Icons.Rounded.Refresh, "Actualizar biblioteca") {
-                    onDismiss()
-                    vm.rescan()
-                }
-            }
-            SheetRow(
-                if (dark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                if (dark) "Cambiar a tema claro" else "Cambiar a tema oscuro",
-            ) { vm.toggleTheme(dark) }
-            Spacer(Modifier.height(20.dp))
-        }
-    }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    )
 }

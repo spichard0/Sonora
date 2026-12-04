@@ -10,7 +10,7 @@ import java.util.Locale
 const val FAV_ID = "fav"
 
 /** Si cambia la forma de leer las etiquetas, se sube este número para volver a leer todo. */
-const val SCAN_VERSION = 2
+const val SCAN_VERSION = 3
 
 private val ARTIST_SPLIT = Regex("\\s*(?:,|;|&|\\bfeat\\b\\.?|\\bft\\b\\.?|\\bfeaturing\\b)\\s*", RegexOption.IGNORE_CASE)
 
@@ -40,6 +40,7 @@ data class Track(
     val modified: Long,
     val cover: String?,      // ruta local de la carátula
     val v: Int = 0,          // versión del escaneo que leyó esta canción
+    val lyrics: String? = null, // uri del archivo .lrc con el mismo nombre
 ) {
     val artists: List<String> get() = splitArtists(artist).ifEmpty { listOf("Artista desconocido") }
 
@@ -74,6 +75,14 @@ data class Album(
 ) {
     val durationMs: Long get() = tracks.sumOf { it.durationMs }
 }
+
+/** Cambios que el usuario hizo a mano (no se escriben en el archivo de audio). */
+data class TagOverride(
+    val title: String? = null,
+    val artist: String? = null,
+    val album: String? = null,
+    val cover: String? = null,
+)
 
 data class Artist(
     val key: String,

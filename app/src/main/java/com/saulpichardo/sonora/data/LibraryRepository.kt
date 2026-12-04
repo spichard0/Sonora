@@ -3,6 +3,7 @@ package com.saulpichardo.sonora.data
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Environment
 import android.provider.DocumentsContract
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,7 +30,71 @@ class LibraryRepository(private val context: Context) {
         val folderName: String,
         val size: Long,
         val modified: Long,
+        val sidecarImage: Uri? = null,
+        val lrc: Uri? = null,
     )
+
+    /** Carpeta propia de la app donde se guardan las descargas de Jamendo. */
+    fun downloadsDir(): File =
+        File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir, "Jamendo").apply { mkdirs() }
+
+    // ---------- Cambios manuales de etiquetas ----------
+
+    private val overridesFile = File(context.filesDir, "overrides.json")
+
+    fun loadOverrides(): Map<String, TagOverride> {
+        if (!overridesFile.exists()) return emptyMap()
+        return try {
+            val o = JSONObject(overridesFile.readText())
+            val m = HashMap<String, TagOverride>()
+            o.keys().forEach { k ->
+                val v = o.getJSONObject(k)
+                fun str(n: String) = if (v.isNull(n)) null else v.optString(n).ifEmpty { null }
+                m[k] = TagOverride(str("title"), str("artist"), str("album"), str("cover"))
+            }
+            m
+        } catch (e: Exception) {
+            emptyMap()
+        }
+    }
+
+    @Synchronized
+    fun saveOverrides(map: Map<String, TagOverride>) {
+        val o = JSONObject()
+        map.forEach { (k, v) ->
+            o.put(
+                k,
+                JSONObject()
+                    .put("title", v.title ?: JSONObject.NULL)
+                    .put("artist", v.artist ?: JSONObject.NULL)
+                    .put("album", v.album ?: JSONObject.NULL)
+                    .put("cover", v.cover ?: JSONObject.NULL),
+            )
+        }
+        writeAtomic(overridesFile, o.toString())
+    }
+
+    fun applyOverrides(tracks: List<Track>, map: Map<String, TagOverride> = loadOverrides()): List<Track> {
+        if (map.isEmpty()) return tracks
+        return tracks.map { t ->
+            val o = map[t.id] ?: return@map t
+            t.copy(
+                title = o.title ?: t.title,
+                artist = o.artist ?: t.artist,
+                album = o.album ?: t.album,
+                albumArtist = if (o.album != null && t.albumArtist.isEmpty()) (o.artist ?: t.artist) else t.albumArtist,
+                cover = o.cover ?: t.cover,
+            )
+        }
+    }
+
+    /** Copia una imagen elegida por el usuario a la carpeta de carátulas. */
+    fun importCover(uri: Uri): String? = try {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        if (bytes == null || bytes.isEmpty()) null else saveCover(bytes)
+    } catch (_: Exception) {
+        null
+    }
 
     // ---------- Persistencia ----------
 
@@ -108,6 +173,7 @@ class LibraryRepository(private val context: Context) {
         .put("root", root).put("size", size).put("modified", modified)
         .put("cover", cover ?: JSONObject.NULL)
         .put("v", v)
+        .put("lyrics", lyrics ?: JSONObject.NULL)
 
     private fun JSONObject.toTrack(): Track = Track(
         id = getString("id"),
@@ -126,6 +192,7 @@ class LibraryRepository(private val context: Context) {
         modified = optLong("modified"),
         cover = if (isNull("cover")) null else getString("cover"),
         v = optInt("v", 0),
+        lyrics = if (isNull("lyrics")) null else getString("lyrics"),
     )
 
     // ---------- Escaneo ----------
@@ -143,16 +210,24 @@ class LibraryRepository(private val context: Context) {
         val old = existing.associateBy { it.uri }
         val result = ArrayList<Track>()
 
-        for (folder in folders) {
-            val tree = Uri.parse(folder)
+        val sources = folders + LOCAL_ROOT
+        for (folder in sources) {
             val audio = ArrayList<Entry>()
             val images = HashMap<String, Pair<Int, Uri>>()
+            val sidecars = HashMap<String, Uri>()
             try {
-                listTree(tree, audio, images)
+                if (folder == LOCAL_ROOT) listLocal(downloadsDir(), audio, sidecars)
+                else listTree(Uri.parse(folder), audio, images, sidecars)
             } catch (e: Exception) {
                 // Sin acceso a la carpeta (p. ej. memoria SD retirada): conserva lo que había
                 result.addAll(existing.filter { it.root == folder })
                 continue
+            }
+            // Asocia "cancion.lrc" y "cancion.jpg" con "cancion.mp3"
+            for (i in audio.indices) {
+                val e = audio[i]
+                val base = e.folder + "/" + e.name.substringBeforeLast('.').lowercase()
+                audio[i] = e.copy(sidecarImage = sidecars["$base#img"], lrc = sidecars["$base#lrc"])
             }
             audio.sortWith(compareBy<Entry>({ it.folder }, { it.name.lowercase() }))
 
@@ -166,6 +241,10 @@ class LibraryRepository(private val context: Context) {
                     prev.size == e.size && prev.modified == e.modified &&
                     (prevCover == null || File(prevCover).exists())
                 var track = if (reusable) prev!! else readTrack(e, folder)
+                track = track.copy(lyrics = e.lrc?.toString())
+                if (track.cover == null && e.sidecarImage != null) {
+                    track = track.copy(cover = copyFolderImage(e.sidecarImage))
+                }
                 if (track.cover == null) {
                     // Sin carátula dentro del archivo: usa cover.jpg / folder.jpg de la carpeta
                     val img = images[e.folder]
@@ -200,7 +279,28 @@ class LibraryRepository(private val context: Context) {
         null
     }
 
-    private fun listTree(tree: Uri, audio: MutableList<Entry>, images: MutableMap<String, Pair<Int, Uri>>) {
+    private fun listLocal(dir: File, audio: MutableList<Entry>, sidecars: MutableMap<String, Uri>) {
+        val folderId = dir.absolutePath
+        dir.walkTopDown().filter { it.isFile }.forEach { f ->
+            val name = f.name
+            val parent = f.parentFile?.absolutePath ?: folderId
+            val base = parent + "/" + name.substringBeforeLast('.').lowercase()
+            val ext = name.substringAfterLast('.', "").lowercase()
+            when {
+                name.startsWith(".") -> {}
+                isAudio(name, "") -> audio.add(Entry(Uri.fromFile(f), name, parent, "Jamendo", f.length(), f.lastModified()))
+                ext == "lrc" -> sidecars["$base#lrc"] = Uri.fromFile(f)
+                coverScore(name) > 0 -> sidecars["$base#img"] = Uri.fromFile(f)
+            }
+        }
+    }
+
+    private fun listTree(
+        tree: Uri,
+        audio: MutableList<Entry>,
+        images: MutableMap<String, Pair<Int, Uri>>,
+        sidecars: MutableMap<String, Uri>,
+    ) {
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         val rootName = rootId.substringAfterLast('/').substringAfterLast(':').ifEmpty { "Música" }
         val stack = ArrayDeque<Pair<String, String>>()
@@ -230,9 +330,17 @@ class LibraryRepository(private val context: Context) {
                     } else if (isAudio(name, mime)) {
                         audio.add(Entry(DocumentsContract.buildDocumentUriUsingTree(tree, id), name, dirId, dirName, size, modified))
                     } else {
-                        val score = coverScore(name)
-                        if (score > 0 && score > (images[dirId]?.first ?: 0)) {
-                            images[dirId] = score to DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                        val base = dirId + "/" + name.substringBeforeLast('.').lowercase()
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (ext == "lrc") {
+                            sidecars["$base#lrc"] = docUri
+                        } else {
+                            val score = coverScore(name)
+                            if (score > 0) {
+                                sidecars["$base#img"] = docUri
+                                if (score > (images[dirId]?.first ?: 0)) images[dirId] = score to docUri
+                            }
                         }
                     }
                 }
@@ -310,6 +418,7 @@ class LibraryRepository(private val context: Context) {
     }
 
     companion object {
+        const val LOCAL_ROOT = "local:jamendo"
         private val AUDIO_EXT = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "amr", "mka", "alac")
         private val PLAYLIST_EXT = setOf("m3u", "m3u8", "pls", "wpl")
         private val IMAGE_EXT = setOf("jpg", "jpeg", "png", "webp")

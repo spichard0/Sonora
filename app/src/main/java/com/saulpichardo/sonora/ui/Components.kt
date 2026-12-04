@@ -36,6 +36,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.toArgb
+import android.graphics.BitmapFactory
+import androidx.core.graphics.ColorUtils
+import androidx.palette.graphics.Palette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -275,6 +283,7 @@ fun PillButton(icon: ImageVector, text: String, accent: Boolean = false, onClick
 @Composable
 fun DetailHeader(
     seed: String,
+    cover: String? = null,
     eyebrow: String,
     title: String,
     subtitle: String,
@@ -284,7 +293,7 @@ fun DetailHeader(
     onShuffle: (() -> Unit)?,
     art: @Composable (Modifier) -> Unit,
 ) {
-    val tint = seedColor(seed)
+    val tint = rememberCoverColor(cover, seed)
     Column(
         Modifier
             .fillMaxWidth()
@@ -363,4 +372,53 @@ fun EmptyLibrary(onPickFolder: () -> Unit) {
             Text("Elegir carpeta de música", fontWeight = FontWeight.SemiBold)
         }
     }
+}
+
+// ---------- Colores dinámicos según la carátula ----------
+
+private val coverColorCache = HashMap<String, Int>()
+
+/** Color principal de la carátula (o uno derivado del nombre si no hay carátula). */
+@Composable
+fun rememberCoverColor(path: String?, seed: String): Color {
+    val fallback = seedColor(seed)
+    val color by produceState<Color?>(path?.let { coverColorCache[it] }?.let { Color(it) }, path) {
+        if (path == null) {
+            value = null
+            return@produceState
+        }
+        coverColorCache[path]?.let {
+            value = Color(it)
+            return@produceState
+        }
+        val argb = withContext(Dispatchers.Default) {
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= 160) sample *= 2
+                val bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+                if (bmp == null) 0 else {
+                    val p = Palette.from(bmp).generate()
+                    p.getVibrantColor(p.getMutedColor(p.getDominantColor(0)))
+                }
+            } catch (_: Throwable) {
+                0
+            }
+        }
+        if (argb != 0) {
+            coverColorCache[path] = argb
+            value = Color(argb)
+        }
+    }
+    return color ?: fallback
+}
+
+/** Ajusta un color para usarlo de fondo en tema oscuro o claro. */
+fun toneFor(color: Color, dark: Boolean, lightness: Float? = null): Color {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(color.toArgb(), hsl)
+    hsl[1] = hsl[1].coerceAtMost(if (dark) 0.55f else 0.5f)
+    hsl[2] = lightness ?: if (dark) 0.22f else 0.88f
+    return Color(ColorUtils.HSLToColor(hsl))
 }

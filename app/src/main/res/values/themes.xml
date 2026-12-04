@@ -2,6 +2,9 @@
 <resources>
     <color name="sonora_bg">#0B0B0D</color>
     <color name="sonora_accent">#3DDC97</color>
+    <color name="icon_purple">#5B3DF5</color>
+    <color name="icon_orange">#FF7A3D</color>
+    <color name="icon_light">#F4F4F6</color>
 
     <style name="Theme.Sonora" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/sonora_bg</item>
