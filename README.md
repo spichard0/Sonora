@@ -4,17 +4,27 @@ Reproductor de música para Android, minimalista y con estilo tipo Spotify. Elig
 
 ## Funciones
 
-- **Elegir carpetas**: seleccionas una o varias carpetas del teléfono o de la tarjeta SD, y la app encuentra todas las canciones (también en subcarpetas).
-- **Vista por álbumes** con portadas: usa la portada que trae cada canción o una imagen `cover.jpg` / `folder.jpg` de la carpeta.
-- **Canciones**: lista completa ordenada de la A a la Z.
-- **Playlists**: crear, renombrar, borrar, añadir y quitar canciones. Incluye **Tus me gusta** (♥).
-- **Buscar** por canción, artista o álbum (sin importar tildes).
-- **Reproductor completo**: aleatorio, repetir (todo / una), barra de progreso, cola "A continuación", "Reproducir a continuación".
-- **Música en segundo plano** con controles en la notificación, en la pantalla de bloqueo y en los audífonos Bluetooth. Se pausa sola si desconectas los audífonos o entra una llamada.
-- **Tema oscuro y claro** con un botón (☀️/🌙 arriba a la derecha).
-- Recuerda la última canción y la cola cuando vuelves a abrir la app.
+**Biblioteca**
+- Eliges una o varias carpetas y Sonora encuentra la música (también en subcarpetas) y detecta canciones nuevas cada vez que la abres.
+- Inicio estilo Spotify: accesos rápidos, escuchadas recientemente, más escuchadas, recién añadidas y mixes automáticos (Mix aleatorio, Mix de tu artista favorito, Sin escuchar, Favoritas del mes).
+- **Tu año en Sonora**: minutos escuchados, top artistas y top canciones.
+- Tu biblioteca con Playlists, Álbumes, Canciones y Artistas, y orden por nombre, artista, año, recientes, duración o más escuchadas.
+- Carátula propia por canción (incrustada, `cancion.jpg` o `cover.jpg`); las canciones sin álbum se muestran como sencillos.
+- Editar título, artista, álbum y carátula desde la app (sin tocar el archivo original).
 
-Formatos: MP3, M4A/AAC, FLAC, OGG, OPUS, WAV y otros que soporte tu Android.
+**Reproducción**
+- Ecualizador con estilos (Bajos, Vocal, Rock, Urbano, Acústico) y ajuste por banda.
+- Fundido entre canciones, volumen nivelado (Android 9+), velocidad de 0.5x a 2x y temporizador para dormir.
+- **Letra sincronizada** con archivos `.lrc` del mismo nombre que la canción.
+- Colores dinámicos tomados de la carátula, gestos (desliza el mini reproductor para cambiar de canción, baja la pantalla de reproducción para cerrarla).
+- Controles en la notificación, pantalla de bloqueo, audífonos Bluetooth, **widget** de pantalla de inicio y **Android Auto**.
+
+**Playlists e integraciones**
+- Crear, renombrar, reordenar, exportar e importar playlists `.m3u`. Incluye **Tus me gusta** (♥).
+- **Importar playlists de Spotify** con tus canciones locales (necesita tus claves gratis de developer.spotify.com).
+- **Descargar música libre de Jamendo** directo a tu biblioteca (necesita un Client ID gratis de devportal.jamendo.com).
+- **Copia de seguridad** de playlists, estadísticas y cambios.
+- Tema oscuro/claro y 4 íconos de app a elegir.
 
 ## Cómo conseguir el APK (sin instalar nada en tu PC)
 
