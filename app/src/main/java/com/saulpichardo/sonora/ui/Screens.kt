@@ -297,6 +297,9 @@ fun SearchScreen(vm: MainViewModel, lib: LibraryState, ps: PlayerState, ui: UiHo
     val albums = remember(nq, lib) {
         if (nq.isEmpty()) emptyList() else lib.albums.filter { norm(it.title + " " + it.artist).contains(nq) }.take(20)
     }
+    val artists = remember(nq, lib) {
+        if (nq.isEmpty()) emptyList() else lib.artists.filter { norm(it.name).contains(nq) }.take(8)
+    }
     val songs = remember(nq, lib) {
         if (nq.isEmpty()) emptyList()
         else lib.songs.filter { norm("${it.title} ${it.artist} ${it.album}").contains(nq) }.take(200)
@@ -329,7 +332,7 @@ fun SearchScreen(vm: MainViewModel, lib: LibraryState, ps: PlayerState, ui: UiHo
             )
           }
         }
-        if (nq.isNotEmpty() && albums.isEmpty() && songs.isEmpty()) {
+        if (nq.isNotEmpty() && artists.isEmpty() && albums.isEmpty() && songs.isEmpty()) {
             item {
                 Text(
                     "Sin resultados para “${q.trim()}”.",
@@ -346,6 +349,16 @@ fun SearchScreen(vm: MainViewModel, lib: LibraryState, ps: PlayerState, ui: UiHo
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(24.dp),
                 )
+            }
+        }
+        if (artists.isNotEmpty()) {
+            item { SectionTitle("Artistas") }
+            items(artists, key = { "a_" + it.key }) { a ->
+                ListRow(
+                    title = a.name,
+                    subtitle = "Artista · ${songsLabel(a.tracks.size)}",
+                    onClick = { vm.navigate(Screen.ArtistDetail(a.key)) },
+                ) { CoverArt(a.cover, a.name, Modifier.size(52.dp), 200.dp, 18.sp) }
             }
         }
         if (albums.isNotEmpty()) {
@@ -372,6 +385,91 @@ fun SearchScreen(vm: MainViewModel, lib: LibraryState, ps: PlayerState, ui: UiHo
                     onMore = { songMenu(vm, ui, t) },
                 ) { CoverArt(t.cover, t.album, Modifier.size(46.dp), 6.dp, 16.sp) }
             }
+        }
+    }
+}
+
+// ---------- Artistas ----------
+
+@Composable
+fun ArtistsScreen(vm: MainViewModel, lib: LibraryState, onPickFolder: () -> Unit) {
+    if (!lib.loaded) return
+    if (lib.tracks.isEmpty()) {
+        EmptyLibrary(onPickFolder)
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item { Box(Modifier.padding(horizontal = 16.dp)) { PageHeader("Artistas", "${lib.artists.size}") } }
+        items(lib.artists, key = { it.key }) { a ->
+            ListRow(
+                title = a.name,
+                subtitle = songsLabel(a.tracks.size),
+                onClick = { vm.navigate(Screen.ArtistDetail(a.key)) },
+            ) { CoverArt(a.cover, a.name, Modifier.size(56.dp), 200.dp, 20.sp) }
+        }
+    }
+}
+
+@Composable
+fun ArtistDetailScreen(vm: MainViewModel, lib: LibraryState, key: String, ps: PlayerState, ui: UiHost) {
+    val artist = lib.artistMap[key]
+    if (artist == null) {
+        LaunchedEffect(key) { vm.back() }
+        return
+    }
+    val list = artist.tracks
+    // Álbumes de verdad (más de una canción) donde participa el artista
+    val albums = remember(artist, lib) {
+        lib.albums.filter { al -> al.tracks.size > 1 && al.tracks.any { t -> t.artists.any { it.lowercase() == key } } }
+    }
+    val duration = list.sumOf { it.durationMs }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item {
+            DetailHeader(
+                seed = artist.name,
+                eyebrow = "Artista",
+                title = artist.name,
+                subtitle = songsLabel(list.size) + if (duration > 0) " · " + fmtLong(duration) else "",
+                onBack = { vm.back() },
+                onMore = {
+                    ui.sheet = SheetSpec(
+                        title = artist.name,
+                        subtitle = songsLabel(list.size),
+                        cover = artist.cover,
+                        seed = artist.name,
+                        options = listOf(
+                            SheetOption(Icons.Rounded.QueueMusic, "Reproducir a continuación") { vm.playNext(list) },
+                            SheetOption(Icons.Rounded.PlaylistAdd, "Añadir todo a playlist") { ui.addToPlaylist = list.map { it.id } },
+                        ),
+                    )
+                },
+                onPlay = { vm.playTracks(list, -1, null, artist.name) },
+                onShuffle = { vm.playTracks(list, -1, true, artist.name) },
+            ) { m -> CoverArt(artist.cover, artist.name, m, 200.dp, 72.sp) }
+        }
+        if (albums.isNotEmpty()) {
+            item { SectionTitle("Álbumes") }
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(albums, key = { it.key }) { a ->
+                        AlbumCard(a, Modifier.width(130.dp)) { vm.navigate(Screen.AlbumDetail(a.key)) }
+                    }
+                }
+            }
+            item { SectionTitle("Canciones") }
+        }
+        itemsIndexed(list, key = { _, t -> t.id }) { i, t ->
+            SongRow(
+                track = t,
+                playing = ps.currentId == t.id,
+                subtitle = t.artist,
+                onClick = { vm.playTracks(list, i, null, artist.name) },
+                onMore = { songMenu(vm, ui, t) },
+            ) { CoverArt(t.cover, t.album, Modifier.size(46.dp), 6.dp, 16.sp) }
         }
     }
 }

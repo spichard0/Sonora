@@ -107,6 +107,7 @@ class LibraryRepository(private val context: Context) {
         .put("disc", disc).put("year", year).put("dur", durationMs).put("folder", folder)
         .put("root", root).put("size", size).put("modified", modified)
         .put("cover", cover ?: JSONObject.NULL)
+        .put("v", v)
 
     private fun JSONObject.toTrack(): Track = Track(
         id = getString("id"),
@@ -124,6 +125,7 @@ class LibraryRepository(private val context: Context) {
         size = optLong("size"),
         modified = optLong("modified"),
         cover = if (isNull("cover")) null else getString("cover"),
+        v = optInt("v", 0),
     )
 
     // ---------- Escaneo ----------
@@ -139,11 +141,6 @@ class LibraryRepository(private val context: Context) {
         progress: (Int, Int, String) -> Unit,
     ): List<Track> {
         val old = existing.associateBy { it.uri }
-        val covers = HashMap<String, String>()
-        existing.forEach { t ->
-            val c = t.cover
-            if (c != null && File(c).exists()) covers.putIfAbsent(t.albumKey, c)
-        }
         val result = ArrayList<Track>()
 
         for (folder in folders) {
@@ -159,35 +156,48 @@ class LibraryRepository(private val context: Context) {
             }
             audio.sortWith(compareBy<Entry>({ it.folder }, { it.name.lowercase() }))
 
-            val folderTracks = ArrayList<Track>()
+            val folderCovers = HashMap<String, String?>()
             audio.forEachIndexed { i, e ->
                 if (isCancelled()) throw CancellationException("Escaneo cancelado")
                 progress(i + 1, audio.size, e.name)
                 val prev = old[e.uri.toString()]
-                val track = if (prev != null && prev.size == e.size && prev.modified == e.modified) {
-                    prev
-                } else {
-                    readTrack(e, folder, covers)
-                }
-                folderTracks.add(track)
-            }
-
-            // Portadas sueltas en la carpeta (cover.jpg, folder.jpg…) para álbumes sin portada
-            for (t in folderTracks) {
-                if (covers.containsKey(t.albumKey)) continue
-                val img = images[t.folder] ?: continue
-                val dest = coverFile(t.albumKey)
-                try {
-                    context.contentResolver.openInputStream(img.second)?.use { input ->
-                        dest.outputStream().use { input.copyTo(it) }
+                val prevCover = prev?.cover
+                val reusable = prev != null && prev.v == SCAN_VERSION &&
+                    prev.size == e.size && prev.modified == e.modified &&
+                    (prevCover == null || File(prevCover).exists())
+                var track = if (reusable) prev!! else readTrack(e, folder)
+                if (track.cover == null) {
+                    // Sin carátula dentro del archivo: usa cover.jpg / folder.jpg de la carpeta
+                    val img = images[e.folder]
+                    if (img != null) {
+                        val path = folderCovers.getOrPut(e.folder) { copyFolderImage(img.second) }
+                        if (path != null) track = track.copy(cover = path)
                     }
-                    if (dest.exists() && dest.length() > 0) covers[t.albumKey] = dest.absolutePath
-                } catch (_: Exception) {
                 }
+                result.add(track)
             }
-            result.addAll(folderTracks)
         }
-        return result.map { t -> t.copy(cover = covers[t.albumKey]) }
+
+        // Las canciones de un álbum sin carátula propia usan la de otra canción del mismo álbum
+        val albumCovers = HashMap<String, String>()
+        result.forEach { t -> t.cover?.let { albumCovers.putIfAbsent(t.albumKey, it) } }
+        return result.map { t -> if (t.cover == null) t.copy(cover = albumCovers[t.albumKey]) else t }
+    }
+
+    private fun copyFolderImage(uri: Uri): String? = try {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        if (bytes == null || bytes.isEmpty()) null else saveCover(bytes)
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Guarda la imagen una sola vez aunque varias canciones compartan la misma carátula. */
+    private fun saveCover(bytes: ByteArray): String? = try {
+        val f = File(coversDir, md5(bytes) + ".img")
+        if (!f.exists() || f.length() != bytes.size.toLong()) f.writeBytes(bytes)
+        f.absolutePath
+    } catch (_: Exception) {
+        null
     }
 
     private fun listTree(tree: Uri, audio: MutableList<Entry>, images: MutableMap<String, Pair<Int, Uri>>) {
@@ -230,7 +240,7 @@ class LibraryRepository(private val context: Context) {
         }
     }
 
-    private fun readTrack(e: Entry, root: String, covers: MutableMap<String, String>): Track {
+    private fun readTrack(e: Entry, root: String): Track {
         // Valores de respaldo a partir del nombre del archivo: "01 - Artista - Título.mp3"
         var fTitle = e.name.substringBeforeLast('.')
         var fTrack = 0
@@ -253,7 +263,7 @@ class LibraryRepository(private val context: Context) {
         var disc = 0
         var year = 0
         var duration = 0L
-        var picture: ByteArray? = null
+        var cover: String? = null
 
         val mmr = MediaMetadataRetriever()
         try {
@@ -267,33 +277,25 @@ class LibraryRepository(private val context: Context) {
             disc = leadingNumber(tag(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER))
             year = tag(MediaMetadataRetriever.METADATA_KEY_YEAR)?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() } ?: 0
             duration = tag(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val key = albumKeyOf(album ?: e.folderName, albumArtist ?: "", e.folder)
-            if (!covers.containsKey(key)) picture = mmr.embeddedPicture
+            // Carátula propia de cada canción
+            val pic = mmr.embeddedPicture
+            if (pic != null && pic.isNotEmpty()) cover = saveCover(pic)
         } catch (_: Throwable) {
         } finally {
             try { mmr.release() } catch (_: Throwable) {}
         }
 
-        val finalAlbum = album ?: e.folderName
-        val finalAlbumArtist = albumArtist ?: ""
-        val key = albumKeyOf(finalAlbum, finalAlbumArtist, e.folder)
-        val pic = picture
-        if (pic != null && pic.isNotEmpty() && !covers.containsKey(key)) {
-            try {
-                val f = coverFile(key)
-                f.writeBytes(pic)
-                covers[key] = f.absolutePath
-            } catch (_: Exception) {
-            }
-        }
-
+        val finalTitle = title ?: fTitle
+        val finalArtist = artist ?: fArtist.ifEmpty { "Artista desconocido" }
+        // Sin nombre de álbum en las etiquetas = sencillo (su propio "álbum" con el nombre de la canción)
+        val isSingle = album == null
         return Track(
             id = e.uri.toString(),
             uri = e.uri.toString(),
-            title = title ?: fTitle,
-            artist = artist ?: fArtist.ifEmpty { "Artista desconocido" },
-            albumArtist = finalAlbumArtist,
-            album = finalAlbum,
+            title = finalTitle,
+            artist = finalArtist,
+            albumArtist = albumArtist ?: if (isSingle) finalArtist else "",
+            album = album ?: finalTitle,
             trackNo = if (trackNo > 0) trackNo else fTrack,
             disc = disc,
             year = year,
@@ -302,11 +304,10 @@ class LibraryRepository(private val context: Context) {
             root = root,
             size = e.size,
             modified = e.modified,
-            cover = covers[key],
+            cover = cover,
+            v = SCAN_VERSION,
         )
     }
-
-    private fun coverFile(albumKey: String) = File(coversDir, md5(albumKey) + ".img")
 
     companion object {
         private val AUDIO_EXT = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "amr", "mka", "alac")
@@ -332,7 +333,7 @@ class LibraryRepository(private val context: Context) {
 
         fun leadingNumber(s: String?): Int = s?.substringBefore('/')?.trim()?.toIntOrNull() ?: 0
 
-        fun md5(s: String): String =
-            MessageDigest.getInstance("MD5").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+        fun md5(bytes: ByteArray): String =
+            MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
     }
 }

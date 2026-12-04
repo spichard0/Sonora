@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import com.saulpichardo.sonora.MainViewModel
 import com.saulpichardo.sonora.PlayerState
+import com.saulpichardo.sonora.Screen
 import com.saulpichardo.sonora.data.LibraryState
 import com.saulpichardo.sonora.data.Track
 
@@ -199,6 +200,10 @@ fun NowPlaying(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable {
+                                vm.nowPlaying = false
+                                vm.navigate(Screen.ArtistDetail(track.artists.first().lowercase()))
+                            },
                         )
                     }
                     IconButton(onClick = { vm.toggleFav(track.id) }) {

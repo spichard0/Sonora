@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
@@ -130,6 +131,12 @@ fun songMenu(vm: MainViewModel, ui: UiHost, t: Track, playlistId: String? = null
             vm.navigate(Screen.AlbumDetail(t.albumKey))
         },
     )
+    t.artists.take(4).forEach { name ->
+        options += SheetOption(Icons.Rounded.Person, "Ir a $name") {
+            vm.nowPlaying = false
+            vm.navigate(Screen.ArtistDetail(name.lowercase()))
+        }
+    }
     if (playlistId != null && playlistId != FAV_ID) {
         options += SheetOption(Icons.Rounded.Close, "Quitar de esta playlist", danger = true) {
             vm.removeFromPlaylist(playlistId, t.id)
@@ -204,6 +211,7 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
                         val tabs: List<Triple<Screen, ImageVector, String>> = listOf(
                             Triple(Screen.Albums, Icons.Rounded.Album, "Álbumes"),
                             Triple(Screen.Songs, Icons.Rounded.MusicNote, "Canciones"),
+                            Triple(Screen.Artists, Icons.Rounded.Person, "Artistas"),
                             Triple(Screen.Playlists, Icons.Rounded.QueueMusic, "Playlists"),
                             Triple(Screen.Search, Icons.Rounded.Search, "Buscar"),
                         )
@@ -215,7 +223,7 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
                                     vm.selectTab(tab)
                                 },
                                 icon = { Icon(icon, null) },
-                                label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
                                 colors = NavigationBarItemDefaults.colors(
                                     indicatorColor = Color.Transparent,
                                     selectedIconColor = MaterialTheme.colorScheme.onBackground,
@@ -240,6 +248,8 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
                         Screen.Songs -> SongsScreen(vm, lib, ps, ui, onPickFolder)
                         Screen.Playlists -> PlaylistsScreen(vm, lib, playlists, ui)
                         Screen.Search -> SearchScreen(vm, lib, ps, ui)
+                        Screen.Artists -> ArtistsScreen(vm, lib, onPickFolder)
+                        is Screen.ArtistDetail -> ArtistDetailScreen(vm, lib, screen.key, ps, ui)
                         is Screen.AlbumDetail -> AlbumDetailScreen(vm, lib, screen.key, ps, ui)
                         is Screen.PlaylistDetail -> PlaylistDetailScreen(vm, lib, screen.id, playlists, ps, ui)
                     }

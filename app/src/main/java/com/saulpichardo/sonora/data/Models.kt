@@ -9,6 +9,15 @@ import java.util.Locale
 
 const val FAV_ID = "fav"
 
+/** Si cambia la forma de leer las etiquetas, se sube este número para volver a leer todo. */
+const val SCAN_VERSION = 2
+
+private val ARTIST_SPLIT = Regex("\\s*(?:,|;|&|\\bfeat\\b\\.?|\\bft\\b\\.?|\\bfeaturing\\b)\\s*", RegexOption.IGNORE_CASE)
+
+/** "Alex Zurdo, Funky & Redimi2 feat. Nacho" → [Alex Zurdo, Funky, Redimi2, Nacho] */
+fun splitArtists(s: String): List<String> =
+    s.split(ARTIST_SPLIT).map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+
 val collator: Collator = Collator.getInstance(Locale("es")).apply { strength = Collator.PRIMARY }
 
 fun albumKeyOf(album: String, albumArtist: String, folder: String): String =
@@ -29,8 +38,11 @@ data class Track(
     val root: String,        // carpeta elegida por el usuario (uri del árbol)
     val size: Long,
     val modified: Long,
-    val cover: String?,      // ruta local de la portada del álbum
+    val cover: String?,      // ruta local de la carátula
+    val v: Int = 0,          // versión del escaneo que leyó esta canción
 ) {
+    val artists: List<String> get() = splitArtists(artist).ifEmpty { listOf("Artista desconocido") }
+
     val albumKey: String get() = albumKeyOf(album, albumArtist, folder)
 
     fun toMediaItem(): MediaItem {
@@ -62,6 +74,13 @@ data class Album(
 ) {
     val durationMs: Long get() = tracks.sumOf { it.durationMs }
 }
+
+data class Artist(
+    val key: String,
+    val name: String,
+    val tracks: List<Track>,
+    val cover: String?,
+)
 
 data class Playlist(
     val id: String,
@@ -95,4 +114,17 @@ data class LibraryState(val tracks: List<Track> = emptyList(), val loaded: Boole
     }.sortedWith { a, b -> collator.compare(a.title, b.title) }
 
     val albumMap: Map<String, Album> = albums.associateBy { it.key }
+
+    val artists: List<Artist> = run {
+        val groups = LinkedHashMap<String, Pair<String, MutableList<Track>>>()
+        for (t in songs) {
+            for (name in t.artists) {
+                groups.getOrPut(name.lowercase()) { name to mutableListOf() }.second.add(t)
+            }
+        }
+        groups.map { (key, v) -> Artist(key, v.first, v.second, v.second.firstNotNullOfOrNull { it.cover }) }
+            .sortedWith { a, b -> collator.compare(a.name, b.name) }
+    }
+
+    val artistMap: Map<String, Artist> = artists.associateBy { it.key }
 }

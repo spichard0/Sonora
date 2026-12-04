@@ -40,6 +40,8 @@ sealed interface Screen {
     data object Songs : Screen
     data object Playlists : Screen
     data object Search : Screen
+    data object Artists : Screen
+    data class ArtistDetail(val key: String) : Screen
     data class AlbumDetail(val key: String) : Screen
     data class PlaylistDetail(val id: String) : Screen
 }
