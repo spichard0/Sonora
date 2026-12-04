@@ -1,0 +1,64 @@
+# Sonora 🎧
+
+Reproductor de música para Android, minimalista y con estilo tipo Spotify. Eliges la carpeta donde guardas tu música y la app la organiza sola por álbumes. Funciona sin internet.
+
+## Funciones
+
+- **Elegir carpetas**: seleccionas una o varias carpetas del teléfono o de la tarjeta SD, y la app encuentra todas las canciones (también en subcarpetas).
+- **Vista por álbumes** con portadas: usa la portada que trae cada canción o una imagen `cover.jpg` / `folder.jpg` de la carpeta.
+- **Canciones**: lista completa ordenada de la A a la Z.
+- **Playlists**: crear, renombrar, borrar, añadir y quitar canciones. Incluye **Tus me gusta** (♥).
+- **Buscar** por canción, artista o álbum (sin importar tildes).
+- **Reproductor completo**: aleatorio, repetir (todo / una), barra de progreso, cola "A continuación", "Reproducir a continuación".
+- **Música en segundo plano** con controles en la notificación, en la pantalla de bloqueo y en los audífonos Bluetooth. Se pausa sola si desconectas los audífonos o entra una llamada.
+- **Tema oscuro y claro** con un botón (☀️/🌙 arriba a la derecha).
+- Recuerda la última canción y la cola cuando vuelves a abrir la app.
+
+Formatos: MP3, M4A/AAC, FLAC, OGG, OPUS, WAV y otros que soporte tu Android.
+
+## Cómo conseguir el APK (sin instalar nada en tu PC)
+
+1. Crea un repositorio nuevo en GitHub (por ejemplo `Sonora`).
+2. Sube **todo el contenido** de esta carpeta (incluida la carpeta oculta `.github`).
+   - Desde la web: *Add file → Upload files* y arrastra todo. Si la carpeta `.github` no se sube al arrastrar, créala a mano: *Add file → Create new file* y escribe `.github/workflows/build-apk.yml`, y pega el contenido del archivo.
+   - Con git: `git init`, `git add .`, `git commit -m "Sonora"`, `git branch -M main`, `git remote add origin https://github.com/TU_USUARIO/Sonora.git`, `git push -u origin main`.
+3. Ve a la pestaña **Actions** del repositorio. Verás "Compilar APK" ejecutándose (tarda unos 5–8 minutos la primera vez).
+4. Cuando termine con ✅, entra a **Releases** (columna derecha de la página del repo) → **Sonora — última versión** → descarga **Sonora.apk** desde tu teléfono.
+5. Ábrelo y permite "instalar apps de fuentes desconocidas" si Android te lo pide.
+
+Cada vez que hagas un cambio y lo subas a `main`, GitHub genera un APK nuevo automáticamente y lo puedes instalar encima del anterior sin perder tu biblioteca ni tus playlists.
+
+## Primer uso
+
+1. Abre Sonora y toca **Elegir carpeta de música**.
+2. Navega hasta tu carpeta (por ejemplo `Music` o `Música`) y toca **Usar esta carpeta → Permitir**.
+3. Espera a que termine de leer las canciones. Listo.
+
+Para agregar más carpetas, actualizar o quitar una, toca el ícono de biblioteca 📚 arriba a la derecha.
+
+## Abrirlo en Android Studio (opcional)
+
+Abre la carpeta del proyecto con Android Studio (Ladybug o más reciente), espera a que sincronice Gradle y dale a ▶️ con tu teléfono conectado.
+
+## Estructura
+
+```
+app/src/main/java/com/saulpichardo/sonora/
+├── MainActivity.kt        → arranque y tema
+├── MainViewModel.kt       → estado, navegación, playlists y control del reproductor
+├── PlaybackService.kt     → reproducción en segundo plano (Media3 / ExoPlayer)
+├── data/
+│   ├── Models.kt          → Canción, Álbum, Playlist
+│   └── LibraryRepository.kt → escaneo de carpetas, etiquetas, portadas y guardado
+└── ui/
+    ├── App.kt             → pestañas, menús y diálogos
+    ├── Screens.kt         → Álbumes, Canciones, Playlists, Buscar y detalles
+    ├── Player.kt          → mini reproductor y pantalla de reproducción
+    ├── Components.kt      → portadas, filas, encabezados
+    └── Theme.kt           → colores del tema claro y oscuro
+```
+
+## Notas
+
+- La llave `app/sonora.keystore` sirve para firmar el APK y que las actualizaciones se instalen encima. Es de uso personal; si algún día la publicas en Google Play, crea tu propia llave privada y no la subas al repositorio.
+- Hecho con Kotlin, Jetpack Compose (Material 3), Media3 y Coil.

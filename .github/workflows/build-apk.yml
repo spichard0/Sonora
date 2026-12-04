@@ -1,0 +1,53 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Preparar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Preparar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Compilar APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Renombrar APK
+        run: cp app/build/outputs/apk/release/app-release.apk Sonora.apk
+
+      - name: Guardar APK como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sonora-apk
+          path: Sonora.apk
+
+      - name: Publicar en Releases (descarga directa desde el teléfono)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ultima-version
+          name: Sonora — última versión
+          body: |
+            APK generado automáticamente desde el commit ${{ github.sha }}.
+            Descarga **Sonora.apk** desde tu teléfono e instálalo.
+          files: Sonora.apk
+          make_latest: true

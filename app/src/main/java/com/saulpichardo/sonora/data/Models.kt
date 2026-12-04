@@ -1,0 +1,98 @@
+package com.saulpichardo.sonora.data
+
+import android.net.Uri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import java.io.File
+import java.text.Collator
+import java.util.Locale
+
+const val FAV_ID = "fav"
+
+val collator: Collator = Collator.getInstance(Locale("es")).apply { strength = Collator.PRIMARY }
+
+fun albumKeyOf(album: String, albumArtist: String, folder: String): String =
+    album.lowercase().trim() + "|" + albumArtist.lowercase().trim().ifEmpty { folder }
+
+data class Track(
+    val id: String,          // = uri del archivo
+    val uri: String,
+    val title: String,
+    val artist: String,
+    val albumArtist: String,
+    val album: String,
+    val trackNo: Int,
+    val disc: Int,
+    val year: Int,
+    val durationMs: Long,
+    val folder: String,      // id del documento de la carpeta que contiene el archivo
+    val root: String,        // carpeta elegida por el usuario (uri del árbol)
+    val size: Long,
+    val modified: Long,
+    val cover: String?,      // ruta local de la portada del álbum
+) {
+    val albumKey: String get() = albumKeyOf(album, albumArtist, folder)
+
+    fun toMediaItem(): MediaItem {
+        val u = Uri.parse(uri)
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setUri(u)
+            .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(u).build())
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .setAlbumArtist(albumArtist.ifEmpty { null })
+                    .setArtworkUri(cover?.let { Uri.fromFile(File(it)) })
+                    .build()
+            )
+            .build()
+    }
+}
+
+data class Album(
+    val key: String,
+    val title: String,
+    val artist: String,
+    val year: Int,
+    val tracks: List<Track>,
+    val cover: String?,
+) {
+    val durationMs: Long get() = tracks.sumOf { it.durationMs }
+}
+
+data class Playlist(
+    val id: String,
+    val name: String,
+    val trackIds: List<String>,
+    val updated: Long,
+)
+
+data class ScanState(val done: Int, val total: Int, val current: String)
+
+/** Biblioteca ya organizada: álbumes, canciones ordenadas y búsqueda rápida por id. */
+data class LibraryState(val tracks: List<Track> = emptyList(), val loaded: Boolean = false) {
+    val byId: Map<String, Track> = tracks.associateBy { it.id }
+
+    val songs: List<Track> = tracks.sortedWith { a, b -> collator.compare(a.title, b.title) }
+
+    val albums: List<Album> = tracks.groupBy { it.albumKey }.map { (key, list) ->
+        val sorted = list.sortedWith(
+            compareBy<Track>({ it.disc }, { it.trackNo }).thenComparator { a, b -> collator.compare(a.title, b.title) }
+        )
+        val albumArtist = sorted.firstOrNull { it.albumArtist.isNotBlank() }?.albumArtist
+        val artists = sorted.map { it.artist }.distinct()
+        Album(
+            key = key,
+            title = sorted.first().album,
+            artist = albumArtist ?: if (artists.size > 2) "Varios artistas" else artists.joinToString(", "),
+            year = sorted.firstOrNull { it.year > 0 }?.year ?: 0,
+            tracks = sorted,
+            cover = sorted.firstNotNullOfOrNull { it.cover },
+        )
+    }.sortedWith { a, b -> collator.compare(a.title, b.title) }
+
+    val albumMap: Map<String, Album> = albums.associateBy { it.key }
+}
