@@ -31,6 +31,7 @@ import com.saulpichardo.sonora.data.LibraryRepository
 import com.saulpichardo.sonora.data.LibraryState
 import com.saulpichardo.sonora.data.Playlist
 import com.saulpichardo.sonora.data.Stats
+import com.saulpichardo.sonora.data.isEpisodeId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -135,7 +136,8 @@ class PlaybackService : MediaLibraryService() {
 
     private fun countPlay() {
         pendingCount = false
-        player.currentMediaItem?.mediaId?.let { Stats.record(it) }
+        // Los episodios de podcast no cuentan en las estadísticas de música
+        player.currentMediaItem?.mediaId?.takeIf { !isEpisodeId(it) }?.let { Stats.record(it) }
     }
 
     /** Cuenta la reproducción a los 30 s, o a la mitad si la canción dura menos de un minuto. */
@@ -345,15 +347,23 @@ class PlaybackService : MediaLibraryService() {
             }
             return bg.submit(Callable {
                 var lib = library()
-                if (mediaItems.any { it.localConfiguration == null && !lib.byId.containsKey(it.mediaId) }) {
+                if (mediaItems.any { it.localConfiguration == null && !isEpisodeId(it.mediaId) && !lib.byId.containsKey(it.mediaId) }) {
                     cachedAt = 0L  // quizá es una canción recién añadida: vuelve a leer la biblioteca
                     lib = library()
                 }
                 // Otras apps (Android Auto, asistentes…) solo pueden pedir canciones de tu biblioteca,
                 // nunca un archivo o enlace cualquiera.
                 mediaItems.mapNotNull { item ->
-                    if (ownApp && item.localConfiguration != null) item
-                    else lib.byId[item.mediaId]?.toMediaItem()
+                    if (ownApp && item.localConfiguration != null) {
+                        item
+                    } else if (ownApp && isEpisodeId(item.mediaId)) {
+                        // Episodio de podcast pedido por la propia app: su enlace viaja en requestMetadata
+                        val u = item.requestMetadata.mediaUri
+                        val scheme = u?.scheme ?: ""
+                        if (u != null && scheme in setOf("http", "https", "file")) item.buildUpon().setUri(u).build() else null
+                    } else {
+                        lib.byId[item.mediaId]?.toMediaItem()
+                    }
                 }.toMutableList()
             })
         }
