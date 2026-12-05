@@ -23,6 +23,9 @@ import androidx.media3.session.MediaSession
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import com.saulpichardo.sonora.data.FAV_ID
 import com.saulpichardo.sonora.data.LibraryRepository
 import com.saulpichardo.sonora.data.LibraryState
@@ -76,12 +79,8 @@ class PlaybackService : MediaLibraryService() {
                     Engine.sleepEndOfTrack.value = false
                     player.pause()
                 }
+                // Se cuenta más tarde, cuando de verdad se haya escuchado (ver countIfListened)
                 pendingCount = true
-                if (player.isPlaying) countPlay()
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying && pendingCount) countPlay()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -123,6 +122,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         scope.cancel()
+        bg.shutdown()
         Engine.player = null
         try { equalizer?.release() } catch (_: Throwable) {}
         if (Build.VERSION.SDK_INT >= 28) releaseDynamics()
@@ -136,6 +136,14 @@ class PlaybackService : MediaLibraryService() {
     private fun countPlay() {
         pendingCount = false
         player.currentMediaItem?.mediaId?.let { Stats.record(it) }
+    }
+
+    /** Cuenta la reproducción a los 30 s, o a la mitad si la canción dura menos de un minuto. */
+    private fun countIfListened() {
+        if (!pendingCount || !player.isPlaying) return
+        val dur = player.duration
+        val need = if (dur > 0 && dur != C.TIME_UNSET) minOf(30_000L, dur / 2) else 30_000L
+        if (player.currentPosition >= need) countPlay()
     }
 
     // ---------- Efectos ----------
@@ -206,6 +214,7 @@ class PlaybackService : MediaLibraryService() {
     /** Fundido al final/inicio de cada canción y temporizador para dormir. */
     private suspend fun fadeAndTimerLoop() {
         while (scope.isActive) {
+            countIfListened()
             val sleepAt = Engine.sleepAt.value
             if (sleepAt != null && System.currentTimeMillis() >= sleepAt) {
                 Engine.sleepAt.value = null
@@ -229,6 +238,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     // ---------- Android Auto ----------
+
+    // Leer la biblioteca del disco puede tardar: se hace en un hilo aparte, nunca en el principal.
+    // Todo lo de abajo (cachedLib, cachedPlaylists) solo se toca desde este hilo.
+    private val bg = MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor())
 
     private var cachedLib: LibraryState? = null
     private var cachedPlaylists: List<Playlist> = emptyList()
@@ -304,39 +317,45 @@ class PlaybackService : MediaLibraryService() {
             page: Int,
             pageSize: Int,
             params: LibraryParams?,
-        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = bg.submit(Callable {
             val all = childrenOf(parentId)
             val from = (page * pageSize).coerceAtMost(all.size)
             val to = (from + pageSize).coerceAtMost(all.size)
-            return Futures.immediateFuture(LibraryResult.ofItemList(all.subList(from, to), params))
-        }
+            LibraryResult.ofItemList(all.subList(from, to), params)
+        })
 
         override fun onGetItem(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
             mediaId: String,
-        ): ListenableFuture<LibraryResult<MediaItem>> {
+        ): ListenableFuture<LibraryResult<MediaItem>> = bg.submit(Callable {
             val item = library().byId[mediaId]?.toMediaItem() ?: folderItem(mediaId, "Sonora")
-            return Futures.immediateFuture(LibraryResult.ofItem(item, null))
-        }
+            LibraryResult.ofItem(item, null)
+        })
 
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> {
-            val lib = library()
-            val resolved = mediaItems.map { item ->
-                if (item.localConfiguration != null) {
-                    item
-                } else {
-                    val known = lib.byId[item.mediaId]?.toMediaItem()
-                    known ?: item.buildUpon()
-                        .setUri(item.requestMetadata.mediaUri ?: Uri.parse(item.mediaId))
-                        .build()
+            val ownApp = controller.packageName == packageName
+            // Las canciones que manda la propia app ya traen su archivo: no hace falta leer el disco
+            if (ownApp && mediaItems.all { it.localConfiguration != null }) {
+                return Futures.immediateFuture(mediaItems)
+            }
+            return bg.submit(Callable {
+                var lib = library()
+                if (mediaItems.any { it.localConfiguration == null && !lib.byId.containsKey(it.mediaId) }) {
+                    cachedAt = 0L  // quizá es una canción recién añadida: vuelve a leer la biblioteca
+                    lib = library()
                 }
-            }.toMutableList()
-            return Futures.immediateFuture(resolved)
+                // Otras apps (Android Auto, asistentes…) solo pueden pedir canciones de tu biblioteca,
+                // nunca un archivo o enlace cualquiera.
+                mediaItems.mapNotNull { item ->
+                    if (ownApp && item.localConfiguration != null) item
+                    else lib.byId[item.mediaId]?.toMediaItem()
+                }.toMutableList()
+            })
         }
     }
 
