@@ -105,9 +105,17 @@ class SonoraWidget : AppWidgetProvider() {
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
                 views.setOnClickPendingIntent(R.id.widget_root, open)
-                views.setOnClickPendingIntent(R.id.widget_play, action(context, ACTION_TOGGLE, 11))
-                views.setOnClickPendingIntent(R.id.widget_next, action(context, ACTION_NEXT, 12))
-                views.setOnClickPendingIntent(R.id.widget_prev, action(context, ACTION_PREV, 13))
+                if (p != null) {
+                    views.setOnClickPendingIntent(R.id.widget_play, action(context, ACTION_TOGGLE, 11))
+                    views.setOnClickPendingIntent(R.id.widget_next, action(context, ACTION_NEXT, 12))
+                    views.setOnClickPendingIntent(R.id.widget_prev, action(context, ACTION_PREV, 13))
+                } else {
+                    // Sin reproductor activo los botones abren la app directamente: Android 10+
+                    // no deja abrirla desde un receptor en segundo plano.
+                    views.setOnClickPendingIntent(R.id.widget_play, open)
+                    views.setOnClickPendingIntent(R.id.widget_next, open)
+                    views.setOnClickPendingIntent(R.id.widget_prev, open)
+                }
                 mgr.updateAppWidget(cn, views)
             } catch (_: Throwable) {
             }
