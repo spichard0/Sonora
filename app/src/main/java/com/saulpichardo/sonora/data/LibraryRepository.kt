@@ -274,9 +274,24 @@ class LibraryRepository(private val context: Context) {
     private fun saveCover(bytes: ByteArray): String? = try {
         val f = File(coversDir, md5(bytes) + ".img")
         if (!f.exists() || f.length() != bytes.size.toLong()) f.writeBytes(bytes)
+        else f.setLastModified(System.currentTimeMillis())  // recién usada: que pruneCovers no la borre
         f.absolutePath
     } catch (_: Exception) {
         null
+    }
+
+    /**
+     * Borra las carátulas que ya no usa ninguna canción ni ningún cambio manual.
+     * Respeta las de la última hora por si se acaban de crear y aún no se guardaron.
+     */
+    fun pruneCovers(used: Set<String>) {
+        val limit = System.currentTimeMillis() - 3_600_000L
+        try {
+            coversDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.absolutePath !in used && f.lastModified() < limit) f.delete()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun listLocal(dir: File, audio: MutableList<Entry>, sidecars: MutableMap<String, Uri>) {
