@@ -30,6 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Forward30
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -79,6 +81,7 @@ import com.saulpichardo.sonora.Screen
 import com.saulpichardo.sonora.data.LibraryState
 import com.saulpichardo.sonora.data.LyricLine
 import com.saulpichardo.sonora.data.Track
+import com.saulpichardo.sonora.data.isEpisodeId
 
 // ---------- Mini reproductor (encima de las pestañas) ----------
 
@@ -136,12 +139,14 @@ fun MiniPlayer(
                 Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                 Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
             }
-            IconButton(onClick = onFav) {
-                Icon(
-                    if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    "Me gusta",
-                    tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                )
+            if (!isEpisodeId(track.id)) {
+                IconButton(onClick = onFav) {
+                    Icon(
+                        if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        "Me gusta",
+                        tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
             IconButton(onClick = onToggle) {
                 Icon(if (ps.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproducir o pausar", Modifier.size(30.dp))
@@ -187,6 +192,7 @@ fun NowPlaying(
     val sleepAt by Engine.sleepAt.collectAsState()
     val sleepEnd by Engine.sleepEndOfTrack.collectAsState()
     val eqOn by Engine.eqEnabled.collectAsState()
+    val isEpisode = isEpisodeId(track.id)
 
     // Arrastra hacia abajo la parte de arriba para cerrar
     val closeDrag = Modifier.pointerInput(Unit) {
@@ -229,7 +235,11 @@ fun NowPlaying(
                             textAlign = TextAlign.Center,
                         )
                     }
-                    IconButton(onClick = { songMenu(vm, ui, track) }) { Icon(Icons.Rounded.MoreVert, "Más opciones") }
+                    if (isEpisode) {
+                        Spacer(Modifier.width(48.dp))
+                    } else {
+                        IconButton(onClick = { songMenu(vm, ui, track) }) { Icon(Icons.Rounded.MoreVert, "Más opciones") }
+                    }
                 }
             }
             item {
@@ -259,17 +269,20 @@ fun NowPlaying(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.clickable {
                                 vm.nowPlaying = false
-                                vm.navigate(Screen.ArtistDetail(track.artists.first().lowercase()))
+                                if (isEpisode) vm.navigate(Screen.PodcastDetail(track.root))
+                                else vm.navigate(Screen.ArtistDetail(track.artists.first().lowercase()))
                             },
                         )
                     }
-                    IconButton(onClick = { vm.toggleFav(track.id) }) {
-                        Icon(
-                            if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            "Me gusta",
-                            tint = if (isFav) MaterialTheme.colorScheme.primary else onBg,
-                            modifier = Modifier.size(28.dp),
-                        )
+                    if (!isEpisode) {
+                        IconButton(onClick = { vm.toggleFav(track.id) }) {
+                            Icon(
+                                if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                "Me gusta",
+                                tint = if (isFav) MaterialTheme.colorScheme.primary else onBg,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -301,8 +314,14 @@ fun NowPlaying(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    IconButton(onClick = { vm.toggleShuffle() }) {
-                        Icon(Icons.Rounded.Shuffle, "Aleatorio", tint = if (ps.shuffle) MaterialTheme.colorScheme.primary else onBg.copy(alpha = 0.7f))
+                    if (isEpisode) {
+                        IconButton(onClick = { vm.seekBy(-10_000L) }) {
+                            Icon(Icons.Rounded.Replay10, "Atrasar 10 segundos", Modifier.size(30.dp))
+                        }
+                    } else {
+                        IconButton(onClick = { vm.toggleShuffle() }) {
+                            Icon(Icons.Rounded.Shuffle, "Aleatorio", tint = if (ps.shuffle) MaterialTheme.colorScheme.primary else onBg.copy(alpha = 0.7f))
+                        }
                     }
                     IconButton(onClick = { vm.previous() }, modifier = Modifier.size(56.dp)) {
                         Icon(Icons.Rounded.SkipPrevious, "Anterior", Modifier.size(38.dp))
@@ -316,12 +335,18 @@ fun NowPlaying(
                     IconButton(onClick = { vm.next() }, modifier = Modifier.size(56.dp)) {
                         Icon(Icons.Rounded.SkipNext, "Siguiente", Modifier.size(38.dp))
                     }
-                    IconButton(onClick = { vm.cycleRepeat() }) {
-                        Icon(
-                            if (ps.repeat == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                            "Repetir",
-                            tint = if (ps.repeat != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else onBg.copy(alpha = 0.7f),
-                        )
+                    if (isEpisode) {
+                        IconButton(onClick = { vm.seekBy(30_000L) }) {
+                            Icon(Icons.Rounded.Forward30, "Adelantar 30 segundos", Modifier.size(30.dp))
+                        }
+                    } else {
+                        IconButton(onClick = { vm.cycleRepeat() }) {
+                            Icon(
+                                if (ps.repeat == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                "Repetir",
+                                tint = if (ps.repeat != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else onBg.copy(alpha = 0.7f),
+                            )
+                        }
                     }
                 }
             }
@@ -331,7 +356,9 @@ fun NowPlaying(
                     Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(bottom = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    QuickAction(Icons.Rounded.Lyrics, "Letra", showLyrics) { showLyrics = !showLyrics }
+                    if (!isEpisode) {
+                        QuickAction(Icons.Rounded.Lyrics, "Letra", showLyrics) { showLyrics = !showLyrics }
+                    }
                     QuickAction(Icons.Rounded.Bedtime, "Dormir", sleepAt != null || sleepEnd) { sleepMenu(vm, ui) }
                     QuickAction(Icons.Rounded.Speed, formatSpeed(vm.speed), vm.speed != 1f) { speedMenu(vm, ui) }
                     QuickAction(Icons.Rounded.Equalizer, "Ecualizador", eqOn) {
@@ -358,7 +385,7 @@ fun NowPlaying(
                 }
             }
             items(ps.upNext, key = { "q_${it.first}" }) { (index, id) ->
-                val t = lib.byId[id]
+                val t = lib.byId[id] ?: vm.trackFor(id)
                 if (t != null) {
                     Row(
                         Modifier
