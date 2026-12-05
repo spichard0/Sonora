@@ -552,14 +552,16 @@ fun SearchScreen(vm: MainViewModel, lib: LibraryState, ps: PlayerState, ui: UiHo
     val q = vm.query
     val nq = remember(q) { norm(q).trim() }
     val artists = remember(nq, lib) {
-        if (nq.isEmpty()) emptyList() else lib.artists.filter { norm(it.name).contains(nq) }.take(8)
+        if (nq.isEmpty()) emptyList()
+        else lib.artistSearch.asSequence().filter { it.second.contains(nq) }.map { it.first }.take(8).toList()
     }
     val albums = remember(nq, lib) {
-        if (nq.isEmpty()) emptyList() else lib.albums.filter { norm(it.title + " " + it.artist).contains(nq) }.take(20)
+        if (nq.isEmpty()) emptyList()
+        else lib.albumSearch.asSequence().filter { it.second.contains(nq) }.map { it.first }.take(20).toList()
     }
     val songs = remember(nq, lib) {
         if (nq.isEmpty()) emptyList()
-        else lib.songs.filter { norm("${it.title} ${it.artist} ${it.album}").contains(nq) }.take(200)
+        else lib.songSearch.asSequence().filter { it.second.contains(nq) }.map { it.first }.take(200).toList()
     }
     val ctxName = "Búsqueda “${q.trim()}”"
 
@@ -615,7 +617,8 @@ fun SearchScreen(vm: MainViewModel, lib: LibraryState, ps: PlayerState, ui: UiHo
             item {
                 Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Música con licencia libre. Lo que descargues entra solo a tu biblioteca.",
+                        "Música con licencia libre. Lo que descargues entra solo a tu biblioteca. " +
+                            "Se guarda dentro de Sonora: si desinstalas la app, esas canciones se borran.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f),
