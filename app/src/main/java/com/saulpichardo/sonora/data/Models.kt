@@ -136,4 +136,9 @@ data class LibraryState(val tracks: List<Track> = emptyList(), val loaded: Boole
     }
 
     val artistMap: Map<String, Artist> = artists.associateBy { it.key }
+
+    // Textos ya sin acentos ni mayúsculas para que la búsqueda no los recalcule con cada letra
+    val songSearch: List<Pair<Track, String>> = songs.map { it to normText("${it.title} ${it.artist} ${it.album}") }
+    val albumSearch: List<Pair<Album, String>> = albums.map { it to normText(it.title + " " + it.artist) }
+    val artistSearch: List<Pair<Artist, String>> = artists.map { it to normText(it.name) }
 }
