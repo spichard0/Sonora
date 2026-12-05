@@ -58,7 +58,12 @@ data class Track(
                     .setArtist(artist)
                     .setAlbumTitle(album)
                     .setAlbumArtist(albumArtist.ifEmpty { null })
-                    .setArtworkUri(cover?.let { Uri.fromFile(File(it)) })
+                    .setArtworkUri(
+                        cover?.let { c ->
+                            // Las portadas de podcasts son enlaces; las de canciones, archivos locales
+                            if (c.startsWith("http://") || c.startsWith("https://")) Uri.parse(c) else Uri.fromFile(File(c))
+                        }
+                    )
                     .build()
             )
             .build()
