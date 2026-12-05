@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -231,7 +232,10 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
         }
     }
 
-    val current = ps.currentId?.let { lib.byId[it] }
+    val podEpisodes by vm.podcasts.episodes.collectAsState()
+    val podStates by vm.podcasts.states.collectAsState()
+    // Lo que suena puede ser una canción o un episodio de podcast
+    val current = remember(ps.currentId, lib, podEpisodes, podStates) { ps.currentId?.let { vm.trackFor(it) } }
     val favIds = playlists.firstOrNull { it.id == FAV_ID }?.trackIds ?: emptyList()
     val currentFav = current != null && current.id in favIds
     val screen = vm.stack.last()
@@ -263,6 +267,7 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
                         val tabs: List<Triple<Screen, ImageVector, String>> = listOf(
                             Triple(Screen.Home, Icons.Rounded.Home, "Inicio"),
                             Triple(Screen.Search, Icons.Rounded.Search, "Buscar"),
+                            Triple(Screen.Podcasts, Icons.Rounded.Podcasts, "Podcasts"),
                             Triple(Screen.Library, Icons.Rounded.LibraryMusic, "Tu biblioteca"),
                         )
                         tabs.forEach { (tab, icon, label) ->
@@ -328,6 +333,8 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
                         is Screen.AlbumDetail -> AlbumDetailScreen(vm, lib, screen.key, ps, ui)
                         is Screen.PlaylistDetail -> PlaylistDetailScreen(vm, lib, screen.id, playlists, ps, ui)
                         is Screen.ArtistDetail -> ArtistDetailScreen(vm, lib, screen.key, ps, ui)
+                        Screen.Podcasts -> PodcastsScreen(vm, ui)
+                        is Screen.PodcastDetail -> PodcastDetailScreen(vm, screen.feedUrl, ps, ui)
                     }
                 }
             }
