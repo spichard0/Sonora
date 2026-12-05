@@ -47,19 +47,37 @@ object Stats {
         persist()
     }
 
+    /** Cambia ids viejos por nuevos (canciones movidas o renombradas). */
+    @Synchronized
+    fun remap(ids: Map<String, String>) {
+        if (ids.isEmpty()) return
+        val d = data.value
+        val counts = HashMap<String, Int>()
+        d.counts.forEach { (k, v) -> val n = ids[k] ?: k; counts[n] = (counts[n] ?: 0) + v }
+        val last = HashMap<String, Long>()
+        d.last.forEach { (k, v) -> val n = ids[k] ?: k; last[n] = maxOf(last[n] ?: 0L, v) }
+        data.value = Data(counts, last, d.history.map { (t, id) -> t to (ids[id] ?: id) })
+        persist()
+    }
+
+    // Un solo hilo escribe el archivo, siempre con los datos más recientes,
+    // así una escritura vieja nunca pisa a una nueva.
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val writePending = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun persist() {
         val f = file ?: return
-        val snapshot = data.value
-        Thread {
-            synchronized(Stats) {
-                try {
-                    val tmp = File(f.path + ".tmp")
-                    tmp.writeText(toJson(snapshot).toString())
-                    if (!tmp.renameTo(f)) f.writeText(toJson(snapshot).toString())
-                } catch (_: Exception) {
-                }
+        if (!writePending.compareAndSet(false, true)) return  // ya hay una escritura en cola
+        writer.execute {
+            writePending.set(false)
+            try {
+                val text = toJson(data.value).toString()
+                val tmp = File(f.path + ".tmp")
+                tmp.writeText(text)
+                if (!tmp.renameTo(f)) f.writeText(text)
+            } catch (_: Exception) {
             }
-        }.start()
+        }
     }
 
     fun toJson(d: Data): JSONObject {
