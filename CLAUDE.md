@@ -23,7 +23,10 @@ Reproductor de música local para Android (estilo Spotify), hecho por Saul Picha
 - `data/LibraryRepository.kt` — escaneo SAF de carpetas + carpeta local de descargas, etiquetas con MediaMetadataRetriever, carátulas, `.lrc`, JSON
 - `data/Stats.kt` — historial y conteo de reproducciones
 - `data/Extras.kt` — red, letras `.lrc`, Spotify (importar playlists), Jamendo, m3u, copia de seguridad
-- `ui/` — `App.kt` (pestañas Inicio/Buscar/Biblioteca, hojas y diálogos), `Home.kt`, `Screens.kt`, `Player.kt`, `Settings.kt`, `Components.kt`, `Theme.kt`
+- `data/Podcasts.kt` — modelos de podcast/episodio, búsqueda en Apple Podcasts, lectura de RSS, guardado (`podcasts.json`, `podcast_state.json`)
+- `PodcastManager.kt` — suscripciones, progreso por episodio, descargas (lo crea `MainViewModel` como `vm.podcasts`)
+- `ui/` — `App.kt` (pestañas Inicio/Buscar/Podcasts/Biblioteca/Descargar, hojas y diálogos), `Home.kt`, `Screens.kt`, `PodcastScreens.kt`, `Player.kt`, `Settings.kt`, `Components.kt`, `Theme.kt`
+- Los episodios usan ids `pod:…` (`isEpisodeId`) y se convierten en `Track` con `Episode.toTrack`; no cuentan en las estadísticas y `pruneQueue` no los quita de la cola.
 
 ## Reglas importantes
 - Si cambias cómo se leen las etiquetas o carátulas, sube `SCAN_VERSION` en `Models.kt` para que se vuelva a leer la biblioteca.
