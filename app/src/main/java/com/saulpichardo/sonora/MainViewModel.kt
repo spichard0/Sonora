@@ -34,6 +34,7 @@ import com.saulpichardo.sonora.data.Spotify
 import com.saulpichardo.sonora.data.Stats
 import com.saulpichardo.sonora.data.TagOverride
 import com.saulpichardo.sonora.data.displayName
+import com.saulpichardo.sonora.data.isEpisodeId
 import com.saulpichardo.sonora.data.matchTrack
 import com.saulpichardo.sonora.data.parseLrc
 import com.saulpichardo.sonora.data.LibraryRepository
@@ -64,6 +65,8 @@ sealed interface Screen {
     data class ArtistDetail(val key: String) : Screen
     data class AlbumDetail(val key: String) : Screen
     data class PlaylistDetail(val id: String) : Screen
+    data object Podcasts : Screen
+    data class PodcastDetail(val feedUrl: String) : Screen
 }
 
 enum class LibSection(val label: String) { Playlists("Playlists"), Albums("Álbumes"), Songs("Canciones"), Artists("Artistas") }
@@ -122,6 +125,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var lastScan = 0L
     var nowPlaying by mutableStateOf(false)
     var query by mutableStateOf("")
+    var podcastQuery by mutableStateOf("")
+
+    val podcasts = PodcastManager(app, viewModelScope) { msg -> toast(msg) }
+
+    /** Una canción de la biblioteca o un episodio de podcast. */
+    fun trackFor(id: String): Track? = library.value.byId[id] ?: if (isEpisodeId(id)) podcasts.trackFor(id) else null
+
+    private var lastPodcastId: String? = null
+    private var lastPodcastPos = 0L
+    private var lastPodcastDur = 0L
 
     private var controller: MediaController? = null
     private val controllerFuture: ListenableFuture<MediaController>
@@ -154,6 +167,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             playlists.value = pls
             folders.value = snap.folders
+            podcasts.load()  // antes de restaurar la cola, por si quedó un episodio sonando
             setTracks(snap.tracks)
             maybeRestore()
             rescan(silent = true)
@@ -179,8 +193,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             while (isActive) {
                 controller?.let { c ->
                     position.value = c.currentPosition
+                    val curId = c.currentMediaItem?.mediaId
+                    if (isEpisodeId(curId)) {
+                        lastPodcastPos = c.currentPosition
+                        if (c.duration > 0) lastPodcastDur = c.duration
+                    }
                     if (restored && c.isPlaying && ++tick % 10 == 0) {
                         prefs.edit().putLong("pos", c.currentPosition).apply()
+                        // Recuerda dónde vas en el episodio (cada 5 s)
+                        if (curId != null && isEpisodeId(curId)) podcasts.savePosition(curId, c.currentPosition, c.duration)
                     }
                 }
                 delay(500)
@@ -440,6 +461,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         c.play()
     }
 
+    /** Reproduce un episodio desde donde te quedaste. */
+    fun playEpisode(key: String) {
+        val t = podcasts.trackFor(key) ?: return
+        val c = controller ?: run { toast("El reproductor se está iniciando…"); return }
+        originalOrder = listOf(t.id)
+        contextName = t.artist
+        prefs.edit()
+            .putString("ctx", contextName)
+            .putString("orig", t.id)
+            .apply()
+        c.setMediaItems(listOf(t.toMediaItem()), 0, podcasts.startPosition(key))
+        c.prepare()
+        c.play()
+    }
+
+    /** Añade un episodio justo después de lo que suena. */
+    fun queueEpisode(key: String) {
+        val t = podcasts.trackFor(key) ?: return
+        playNext(listOf(t))
+    }
+
+    /** Adelanta o atrasa (para podcasts: −10 s / +30 s). */
+    fun seekBy(deltaMs: Long) {
+        val c = controller ?: return
+        val dur = c.duration
+        var target = (c.currentPosition + deltaMs).coerceAtLeast(0L)
+        if (dur > 0 && dur != C.TIME_UNSET) target = target.coerceAtMost(dur - 1000L).coerceAtLeast(0L)
+        c.seekTo(target)
+        position.value = target
+    }
+
     fun playNext(tracks: List<Track>) {
         if (tracks.isEmpty()) return
         val c = controller ?: return
@@ -524,7 +576,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 before = emptyList()
                 after = (0 until n).filter { it != ci }.map { c.getMediaItemAt(it).mediaId }.shuffled()
             } else {
-                val orig = originalOrder.filter { byId.containsKey(it) }
+                val orig = originalOrder.filter { byId.containsKey(it) || isEpisodeId(it) }
                 val idx = orig.indexOf(currentId)
                 if (idx >= 0) {
                     before = orig.take(idx)
@@ -536,8 +588,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (ci + 1 < n) c.removeMediaItems(ci + 1, n)
             if (ci > 0) c.removeMediaItems(0, ci)
-            val beforeItems = before.mapNotNull { byId[it]?.toMediaItem() }
-            val afterItems = after.mapNotNull { byId[it]?.toMediaItem() }
+            val beforeItems = before.mapNotNull { trackFor(it)?.toMediaItem() }
+            val afterItems = after.mapNotNull { trackFor(it)?.toMediaItem() }
             if (beforeItems.isNotEmpty()) c.addMediaItems(0, beforeItems)
             if (afterItems.isNotEmpty()) c.addMediaItems(afterItems)
         }
@@ -549,7 +601,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         val byId = library.value.byId
         for (i in c.mediaItemCount - 1 downTo 0) {
-            if (!byId.containsKey(c.getMediaItemAt(i).mediaId)) c.removeMediaItem(i)
+            val id = c.getMediaItemAt(i).mediaId
+            if (!isEpisodeId(id) && !byId.containsKey(id)) c.removeMediaItem(i)
         }
     }
 
@@ -567,6 +620,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val dur = c.duration.let { if (it == C.TIME_UNSET || it < 0) 0L else it }
         player.value = PlayerState(cur, c.isPlaying, shuffleOn, c.repeatMode, dur, up, contextName)
         position.value = c.currentPosition
+
+        // Podcasts: guarda el progreso al pausar y al pasar a otra cosa
+        val prevPod = lastPodcastId
+        if (prevPod != null && prevPod != cur) {
+            podcasts.savePosition(prevPod, lastPodcastPos, lastPodcastDur)
+        }
+        if (isEpisodeId(cur)) {
+            if (cur != prevPod) {
+                lastPodcastPos = c.currentPosition
+                lastPodcastDur = dur
+            }
+            if (!c.isPlaying && cur != null) {
+                podcasts.savePosition(cur, c.currentPosition, if (dur > 0) dur else lastPodcastDur)
+            }
+            lastPodcastId = cur
+        } else {
+            lastPodcastId = null
+        }
 
         if (restored) {
             val e = prefs.edit()
@@ -590,7 +661,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         c.repeatMode = prefs.getInt("repeat", Player.REPEAT_MODE_OFF)
         val byId = library.value.byId
-        val items = prefs.getString("queue", null)?.split('\n')?.mapNotNull { byId[it] } ?: emptyList()
+        val items = prefs.getString("queue", null)?.split('\n')
+            ?.mapNotNull { id -> byId[id] ?: if (isEpisodeId(id)) podcasts.trackFor(id) else null } ?: emptyList()
         if (items.isEmpty()) {
             syncPlayer(saveQueue = false)
             return
