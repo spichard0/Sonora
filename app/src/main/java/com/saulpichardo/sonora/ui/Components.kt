@@ -120,7 +120,8 @@ fun CoverArt(
         )
         if (path != null) {
             AsyncImage(
-                model = File(path),
+                // Portadas de podcasts = enlaces web; de canciones = archivos guardados en el teléfono
+                model = if (path.startsWith("http://") || path.startsWith("https://")) path else File(path),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
