@@ -48,6 +48,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
@@ -241,15 +243,66 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val fs = folders.value - folder
         folders.value = fs
         val tracks = rawTracks.filter { it.root != folder }
-        setTracks(tracks)
-        viewModelScope.launch(Dispatchers.IO) { repo.save(fs, tracks) }
-        pruneQueue()
+        viewModelScope.launch {
+            setTracks(tracks)
+            saveLibrary(fs, tracks)
+            pruneQueue()
+        }
         toast("Carpeta quitada")
     }
 
-    private fun setTracks(raw: List<Track>) {
+    private var libGeneration = 0
+
+    /**
+     * Organiza la biblioteca (ordenar, agrupar álbumes y artistas) en un hilo aparte
+     * para que la app no se trabe con bibliotecas grandes.
+     */
+    private suspend fun setTracks(raw: List<Track>) {
         rawTracks = raw
-        library.value = LibraryState(repo.applyOverrides(raw, overrides), loaded = true)
+        val gen = ++libGeneration
+        val ov = overrides
+        val state = withContext(Dispatchers.Default) { LibraryState(repo.applyOverrides(raw, ov), loaded = true) }
+        if (gen == libGeneration) library.value = state
+    }
+
+    private val saveLock = Mutex()
+
+    /** Guarda la biblioteca solo si las carpetas no cambiaron mientras tanto (p. ej. al quitar una). */
+    private suspend fun saveLibrary(fs: List<String>, tracks: List<Track>) = withContext(Dispatchers.IO) {
+        saveLock.withLock {
+            if (folders.value == fs) repo.save(fs, tracks)
+        }
+    }
+
+    /**
+     * Si una canción se movió o se renombró, su id (la ruta) cambia. La reconoce por tamaño y
+     * duración y pasa sus playlists, estadísticas y cambios manuales al id nuevo.
+     */
+    private fun migrateMovedTracks(before: List<Track>, after: List<Track>) {
+        val oldIds = before.mapTo(HashSet()) { it.id }
+        val newIds = after.mapTo(HashSet()) { it.id }
+        fun key(t: Track) = "${t.size}|${t.durationMs}"
+        val gone = before.filter { it.id !in newIds && it.size > 0 }.groupBy(::key)
+        val fresh = after.filter { it.id !in oldIds && it.size > 0 }.groupBy(::key)
+        val ids = HashMap<String, String>()
+        gone.forEach { (k, olds) ->
+            val news = fresh[k]
+            // Solo si no hay duda: una canción que se fue y una que llegó con el mismo tamaño y duración
+            if (olds.size == 1 && news != null && news.size == 1) ids[olds[0].id] = news[0].id
+        }
+        if (ids.isEmpty()) return
+
+        playlists.value = playlists.value.map { p ->
+            if (p.trackIds.none { it in ids }) p
+            else p.copy(trackIds = p.trackIds.map { ids[it] ?: it }.distinct())
+        }
+        savePlaylists()
+        Stats.remap(ids)
+        if (overrides.keys.any { it in ids }) {
+            overrides = overrides.mapKeys { (k, _) -> ids[k] ?: k }
+            val snapshot = overrides
+            viewModelScope.launch(Dispatchers.IO) { repo.saveOverrides(snapshot) }
+        }
     }
 
     /** Al volver a la app, busca música nueva (como máximo cada 2 minutos). */
@@ -268,13 +321,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val before = rawTracks
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val r = repo.scan(fs, before, { !isActive }) { d, t, n -> scan.value = ScanState(d, t, n) }
-                    repo.save(fs, r)
-                    r
+                    repo.scan(fs, before, { !isActive }) { d, t, n -> scan.value = ScanState(d, t, n) }
                 }
+                if (folders.value != fs) return@launch  // cambiaron las carpetas mientras tanto
+                migrateMovedTracks(before, result)
+                saveLibrary(fs, result)
                 setTracks(result)
                 scan.value = null
                 pruneQueue()
+                val usedCovers = HashSet<String>()
+                result.forEach { t -> t.cover?.let { usedCovers.add(it) } }
+                overrides.values.forEach { o -> o.cover?.let { usedCovers.add(it) } }
+                withContext(Dispatchers.IO) { repo.pruneCovers(usedCovers) }
                 val added = result.size - before.size
                 when {
                     !silent && fs.isNotEmpty() -> toast("${result.size} canciones en tu biblioteca")
@@ -606,7 +664,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         overrides = overrides - id
         val snapshot = overrides
         viewModelScope.launch(Dispatchers.IO) { repo.saveOverrides(snapshot) }
-        setTracks(rawTracks)
+        viewModelScope.launch { setTracks(rawTracks) }
         toast("Se restauró la información original")
     }
 
