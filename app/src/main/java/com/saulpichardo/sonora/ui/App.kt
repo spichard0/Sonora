@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
@@ -282,6 +283,26 @@ fun SonoraApp(vm: MainViewModel, dark: Boolean) {
                                 ),
                             )
                         }
+                        // Botón "Descargar": abre la web en el navegador del teléfono
+                        NavigationBarItem(
+                            selected = false,
+                            onClick = {
+                                try {
+                                    context.startActivity(
+                                        android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("https://spodown.com/es/"))
+                                    )
+                                } catch (_: Exception) {
+                                    android.widget.Toast.makeText(context, "No hay navegador para abrir el enlace", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            icon = { Icon(Icons.Rounded.Download, null) },
+                            label = { Text("Descargar", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+                            colors = NavigationBarItemDefaults.colors(
+                                indicatorColor = Color.Transparent,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
                     }
                 }
             },
