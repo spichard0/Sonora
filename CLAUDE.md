@@ -27,9 +27,3 @@ Reproductor de música local para Android (estilo Spotify), hecho por Saul Picha
 - `PodcastManager.kt` — suscripciones, progreso por episodio, descargas (lo crea `MainViewModel` como `vm.podcasts`)
 - `ui/` — `App.kt` (pestañas Inicio/Buscar/Podcasts/Biblioteca/Descargar, hojas y diálogos), `Home.kt`, `Screens.kt`, `PodcastScreens.kt`, `Player.kt`, `Settings.kt`, `Components.kt`, `Theme.kt`
 - Los episodios usan ids `pod:…` (`isEpisodeId`) y se convierten en `Track` con `Episode.toTrack`; no cuentan en las estadísticas y `pruneQueue` no los quita de la cola.
-
-## Reglas importantes
-- Si cambias cómo se leen las etiquetas o carátulas, sube `SCAN_VERSION` en `Models.kt` para que se vuelva a leer la biblioteca.
-- Un `Track.id` es la URI del archivo; los ids de MediaItem también lo son.
-- La app nunca descarga música protegida: solo archivos del usuario y Jamendo (licencia libre). No integrar descargadores de Spotify/YouTube.
-- Textos de la interfaz en español.
