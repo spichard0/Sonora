@@ -12,8 +12,11 @@ android {
         applicationId = "com.saulpichardo.sonora"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // En GitHub cada compilación sube el número (Ajustes de Android → Apps → Sonora lo muestra).
+        // Compilando en tu PC queda en 1.
+        val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "1.0.$build"
     }
 
     // Llave de firma incluida para que cada APK que genere GitHub se pueda
@@ -51,7 +54,8 @@ android {
         compose = true
     }
     lint {
-        checkReleaseBuilds = false
+        // Revisa los errores graves al compilar, pero sin detener la compilación
+        checkReleaseBuilds = true
         abortOnError = false
     }
 }
